@@ -470,7 +470,9 @@ func (p *proc) Done() <-chan struct{} { return p.reaped }
 
 // Close ends stdin, which ends Claude Code once it is idle, and asks a
 // process still busy after closeGrace, or when ctx ends first, to stop.
-// Once claude is reaped, whatever it left running is stopped too.
+// Once claude is reaped, whatever it left running is stopped too. A Close
+// that fails may not have waited for what the run left, and on Windows may
+// leave its job open: the runtime closes again until one succeeds.
 func (p *proc) Close(ctx context.Context) error {
 	p.close.Do(func() {
 		close(p.done)

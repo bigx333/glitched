@@ -213,14 +213,15 @@ func stopRun(ctx context.Context, m mark) (bool, error) {
 
 // stopJobs kills every process in held, jobs by their marks, and closes
 // them once they are empty. Jobs left with processes go back for a later
-// stop.
+// stop. A job being stopped takes no new process while it holds one, so
+// the processes it lists, and waits for, are all the job has.
 func stopJobs(ctx context.Context, held map[mark][]windows.Handle) (bool, error) {
 	var all []windows.Handle
 	for _, js := range held {
 		all = append(all, js...)
 	}
-	found := running(all) > 0
 	members := processes(all)
+	found := running(all) > 0
 	defer func() {
 		for _, p := range members {
 			windows.CloseHandle(p)
@@ -282,10 +283,16 @@ func running(held []windows.Handle) int {
 
 // processes is a handle to each process in held's jobs. A job
 // counts a process as gone a while before it is: while it still holds its
-// files and working directory, and has not signalled its handle.
+// files and working directory, and has not signalled its handle. Each job
+// is sealed first, so while it holds a process the list holds every process
+// it will have, up to the 1024 ids it has room for: past those it is still
+// cut short.
 func processes(held []windows.Handle) []windows.Handle {
 	var handles []windows.Handle
 	for _, job := range held {
+		if err := seal(job); err != nil {
+			slog.Warn("claude: a job being stopped can still take new processes, so the stop may not wait for them", "err", err)
+		}
 		var list struct {
 			Assigned, Listed uint32
 			IDs              [1024]uintptr
@@ -300,6 +307,25 @@ func processes(held []windows.Handle) []windows.Handle {
 		}
 	}
 	return handles
+}
+
+// seal has job take no new process while it holds one: one claude or its
+// tools start then fails to start, and one assigned to it fails to join.
+// The processes already in it run on, and it keeps its other limits, so it
+// still kills them once closed.
+func seal(job windows.Handle) error {
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
+		return os.NewSyscallError("QueryInformationJobObject", err)
+	}
+	limits.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+	limits.BasicLimitInformation.ActiveProcessLimit = 1
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		return os.NewSyscallError("SetInformationJobObject", err)
+	}
+	return nil
 }
 
 // exiting is how many of handles are of processes not yet gone.
