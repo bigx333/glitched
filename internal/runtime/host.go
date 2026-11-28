@@ -271,7 +271,7 @@ func (h *Host) Close() error {
 }
 
 func (h *Host) Info(context.Context) (api.Environment, error) {
-	env := api.Environment{ID: h.store.HostID(), Name: h.name, Protocol: api.Protocol, Log: h.store.LogID()}
+	env := api.Environment{ID: h.store.HostID(), Name: h.name, Protocol: api.Protocol, Log: h.store.LogID(), Images: true}
 	return env, nil
 }
 

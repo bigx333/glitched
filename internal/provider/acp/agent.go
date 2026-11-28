@@ -2,6 +2,7 @@ package acp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,10 +208,13 @@ func (g *Agent) queueLocked(events ...provider.Event) {
 func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 	switch a := act.(type) {
 	case provider.Start:
+		if len(a.Images) > 0 && !g.p.caps.image {
+			return fmt.Errorf("%s doesn't take images", g.p.profile.Name)
+		}
 		if err := g.compactable(ctx, a.Text); err != nil {
 			return err
 		}
-		call, err := g.start(a.Text)
+		call, err := g.start(a.Text, a.Images)
 		if err != nil {
 			return err
 		}
@@ -220,7 +224,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 	case provider.Respond:
 		return g.respond(a)
 	case provider.Steer:
-		return g.steer(ctx, a.Text)
+		return g.steer(ctx, a.Text, a.Images)
 	}
 	return provider.ErrUnsupported
 }
@@ -277,7 +281,7 @@ func (g *Agent) waitSent(ctx context.Context, call *promptCall) error {
 
 // start sends the turn's prompt. Its answer, at the turn's end, is the
 // run's TurnEnded.
-func (g *Agent) start(text string) (*promptCall, error) {
+func (g *Agent) start(text string, images []provider.Image) (*promptCall, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.started {
@@ -285,15 +289,15 @@ func (g *Agent) start(text string) (*promptCall, error) {
 	}
 	g.started = true
 	g.reportLocked()
-	return g.promptLocked(text), nil
+	return g.promptLocked(text, images), nil
 }
 
-// promptLocked sends text as the turn's next session/prompt, on a call of
-// its own. The answer to the active one, unless a steer waits for it, ends
-// the turn. The session's first prompt carries the instructions of the
-// run's MCP servers in front, and the list of Glitched's skills, as ACP
-// has no other place for them. g.mu is held.
-func (g *Agent) promptLocked(text string) *promptCall {
+// promptLocked sends text, and images after it, as the turn's next
+// session/prompt, on a call of its own. The answer to the active one,
+// unless a steer waits for it, ends the turn. The session's first prompt
+// carries the instructions of the run's MCP servers in front, and the list
+// of Glitched's skills, as ACP has no other place for them. g.mu is held.
+func (g *Agent) promptLocked(text string, images []provider.Image) *promptCall {
 	g.command = isCompact(text)
 	g.spoke, g.compacted, g.uncompacted, g.cancelling = false, false, false, false
 	// The command goes as it is, or the agent would read it as text.
@@ -308,7 +312,14 @@ func (g *Agent) promptLocked(text string) *promptCall {
 			}
 		}
 	}
-	req := acpsdk.PromptRequest{SessionId: g.p.session, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock(text)}}
+	var prompt []acpsdk.ContentBlock
+	if text != "" || len(images) == 0 {
+		prompt = append(prompt, acpsdk.TextBlock(text))
+	}
+	for _, im := range images {
+		prompt = append(prompt, acpsdk.ImageBlock(base64.StdEncoding.EncodeToString(im.Data), im.Type))
+	}
+	req := acpsdk.PromptRequest{SessionId: g.p.session, Prompt: prompt}
 	call := &promptCall{sent: make(chan struct{}), done: make(chan struct{})}
 	g.active = call
 	g.p.expectPrompt(call.sent)
@@ -331,10 +342,15 @@ func (g *Agent) promptLocked(text string) *promptCall {
 // withdrawn, and one the agent makes meanwhile is answered cancelled. An
 // agent that has not ended the prompt after interruptGrace is stopped. A
 // turn that ends some other way first, by a stop or a failure, takes no
-// message, and a steer whose call already ended changes nothing.
-func (g *Agent) steer(ctx context.Context, text string) error {
+// message, and a steer whose call already ended changes nothing. Images go
+// after text, to an agent that takes them; one that doesn't refuses the
+// steer before the turn is cancelled.
+func (g *Agent) steer(ctx context.Context, text string, images []provider.Image) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if len(images) > 0 && !g.p.caps.image {
+		return fmt.Errorf("%s doesn't take images", g.p.profile.Name)
 	}
 	if err := g.compactable(ctx, text); err != nil {
 		return err
@@ -432,7 +448,7 @@ func (g *Agent) steer(ctx context.Context, text string) error {
 	g.countLocked(prev.resp)
 	g.closeStepsLocked(prev.resp.StopReason == acpsdk.StopReasonEndTurn)
 	g.queueLocked(provider.Steered{})
-	next := g.promptLocked(text)
+	next := g.promptLocked(text, images)
 	g.mu.Unlock()
 	return g.waitSent(ctx, next)
 }

@@ -211,6 +211,10 @@ type MessageDispatch struct {
 	// sent before this message. A settle with a higher one, landed first,
 	// refuses it, so a message delayed on the way can't reopen the child.
 	Fence int `json:"fence,omitempty"`
+	// Images go to the agent with the text, at most MaxTurnImages. Each
+	// has its bytes, or is a ref to bytes the engine holds.
+	Images []Image `json:"images,omitempty"`
+	Draft  *Draft  `json:"draft,omitzero"`
 }
 
 // TurnInterrupt stops the live run. With Drop, it also cancels the
@@ -233,6 +237,10 @@ type QueueResume struct{}
 type QueueEdit struct {
 	Message ID     `json:"message"`
 	Text    string `json:"text"`
+	// Images are the message's new images, as a dispatch's; nil keeps
+	// those it has, and an empty list takes them out.
+	Images *[]Image `json:"images,omitempty"`
+	Draft  *Draft   `json:"draft,omitzero"`
 }
 
 // QueueCancel takes a message of the user's out of the queue.
@@ -752,6 +760,8 @@ type Environment struct {
 	// Link is the id of the link whose token asked, which the other
 	// machine keeps to know the link it added; zero for any other caller.
 	Link ID `json:"link,omitzero"`
+	// Images is that the engine gives the agents a message's images.
+	Images bool `json:"images,omitempty"`
 }
 
 type TailnetMode string

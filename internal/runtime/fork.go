@@ -1,10 +1,10 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -66,15 +66,11 @@ func (h *Host) forkSource(ctx context.Context, f api.Forked) (engine.Thread, err
 	return src, nil
 }
 
-// command is a slash command's first word: a slash, then a name with no
-// slash in it, as /status or /review:pr, not a path.
-var command = regexp.MustCompile(`^/[^/\s]+(\s|$)`)
-
 // slashCommand is whether text is a command of the agent's, which a
 // handoff ahead of it would make words: a fork's first run that sends
 // one hands the turns over with the next.
 func slashCommand(text string) bool {
-	return command.MatchString(strings.TrimSpace(text))
+	return api.SlashCommand(text) != ""
 }
 
 func (h *Host) handoff(ctx context.Context, t engine.Thread, to api.ID) (string, error) {
@@ -131,7 +127,7 @@ func (h *Host) handoff(ctx context.Context, t engine.Thread, to api.ID) (string,
 			var asked []string
 			for _, m := range t.Queue {
 				if m.Run == run.ID && m.State == engine.QueueDispatched {
-					asked = append(asked, m.Text)
+					asked = append(asked, inWords(m))
 				}
 			}
 			reply, err := h.store.RunReply(ctx, t.ID, run.ID)
@@ -157,4 +153,17 @@ func (h *Host) handoff(ctx context.Context, t engine.Thread, to api.ID) (string,
 		note = fmt.Sprintf(left, omitted)
 	}
 	return fmt.Sprintf(head, note) + strings.Join(turns, "") + tail, nil
+}
+
+// inWords is what m gave its agent as text: its words, then a line naming
+// each of its images, which a handoff in words can't carry.
+func inWords(m engine.Message) string {
+	var lines []string
+	if m.Text != "" {
+		lines = append(lines, m.Text)
+	}
+	for _, im := range m.Images {
+		lines = append(lines, "[image: "+cmp.Or(im.Name, "image")+"]")
+	}
+	return strings.Join(lines, "\n")
 }

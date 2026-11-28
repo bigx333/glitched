@@ -20,11 +20,14 @@ type StartTurn struct {
 	Model      api.ModelRef
 	Access     api.Access
 	ResumeOnly bool `json:"resumeOnly,omitempty"`
+	// Images go with Text, those of the messages it gives in their order.
+	Images []api.Image `json:"images,omitempty"`
 }
 
 type SteerTurn struct {
 	Run, Message api.ID
 	Text         string
+	Images       []api.Image `json:"images,omitempty"`
 }
 
 type InterruptTurn struct{ Run api.ID }
@@ -100,6 +103,11 @@ type RemoteSend struct {
 	Engine, Link api.ID
 	Settles      int `json:",omitempty"`
 	Command      api.Command
+	// Message is the message Command sends, which a refusal there
+	// cancels here; zero for an answer. By is the thread whose agent sent
+	// it, zero for the user's.
+	Message api.ID `json:",omitzero"`
+	By      api.ID `json:",omitzero"`
 }
 
 // RemoteConfigure narrows a placeholder's child's access on its machine,
@@ -428,6 +436,7 @@ func (RemoteAttempted) observed() {}
 func (RemoteBound) observed()     {}
 func (RemoteSeen) observed()      {}
 func (RemoteLost) observed()      {}
+func (RemoteRefused) observed()   {}
 func (SweepDue) observed()        {}
 
 // SweepDue triggers a scheduled sweep turn on a Manager thread when due.
@@ -439,6 +448,16 @@ type SweepDue struct {
 // machine for the first time. It is refused once the placeholder is
 // settled or deleted, so no try follows that.
 type RemoteAttempted struct{ Create api.Command }
+
+// RemoteRefused is the message Message, sent there as Send by By's
+// agent, or the user's with By zero, which the placeholder's machine, or
+// this engine on its way, refused for Reason.
+type RemoteRefused struct {
+	Message api.ID
+	By      api.ID
+	Send    api.MessageDispatch
+	Reason  string
+}
 
 // RemoteBound is the receipt the machine gave a placeholder's create:
 // Thread is its child there.

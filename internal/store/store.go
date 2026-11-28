@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -19,9 +21,15 @@ import (
 )
 
 type Store struct {
-	db   *sql.DB
-	log  api.ID
-	host api.ID
+	db     *sql.DB
+	log    api.ID
+	host   api.ID
+	images string // the folder that keeps images' bytes, each by its hash
+
+	// flight counts, per hash, the submits between keeping an image and
+	// their commit's end, whose image a prune leaves.
+	flightMu sync.Mutex
+	flight   map[string]int
 
 	// mu admits one writer at a time, which makes commit order the order
 	// hooks see events in.
@@ -37,8 +45,12 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, images: filepath.Join(filepath.Dir(path), "images")}
 	if err := s.migrate(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if err := os.MkdirAll(s.images, 0o700); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -237,6 +249,7 @@ CREATE TABLE messages (
 	pos    INTEGER NOT NULL,
 	state  TEXT NOT NULL CHECK (state IN ('ready', 'held', 'claimed', 'dispatched', 'cancelled', 'uncertain')),
 	run    BLOB,
+	images TEXT NOT NULL DEFAULT '[]',
 	PRIMARY KEY (thread, ord),
 	CHECK (state IN ('ready', 'held', 'cancelled') OR run IS NOT NULL)
 ) STRICT;
@@ -269,7 +282,7 @@ CREATE INDEX effects_open ON effects (state, id) WHERE state <> 'done';
 
 // schemaVersion is the user_version of a database this build created or
 // upgraded; upgrades[v] takes one at version v to v+1.
-const schemaVersion = 23
+const schemaVersion = 24
 
 var upgrades = map[int]string{
 	// Archived threads: disposition 3, which upgrade 3 drops. SQLite
@@ -446,6 +459,9 @@ UPDATE threads SET taken_over = COALESCE((
 ), 0)
 WHERE parent IS NOT NULL OR origin IS NOT NULL;
 `,
+	// Each message's images, as api.Image refs' JSON. No build before
+	// sent one.
+	23: `ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]';`,
 }
 
 func (s *Store) migrate() error {

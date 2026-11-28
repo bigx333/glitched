@@ -111,19 +111,27 @@ func (m *Manager) Fork(e *Env, source api.Thread, run api.ID, title string, mode
 // Send dispatches a message and returns its ID, which the engine also
 // gives the message and the run it starts.
 func (m *Manager) Send(e *Env, thread api.ID, text string, mode api.DispatchMode) api.ID {
-	return m.submit(e, thread, api.MessageDispatch{Text: text, Mode: mode})
+	return m.SendWith(e, thread, text, mode, nil, nil)
+}
+
+// SendWith is Send with the composer's pieces the message was made from,
+// for the GUIs that show it, and its images, each with its bytes or as a
+// ref to bytes the engine holds.
+func (m *Manager) SendWith(e *Env, thread api.ID, text string, mode api.DispatchMode, draft *api.Draft, images []api.Image) api.ID {
+	return m.submit(e, thread, api.MessageDispatch{Text: text, Mode: mode, Draft: draft, Images: images})
 }
 
 // Replace sends text in place of the thread's uncertain run as its view
 // shows it, RestartActive: the engine refuses it once that run is no
 // longer the live one, as when another client replaced it first, rather
 // than stop the newer run.
-func (m *Manager) Replace(e *Env, thread api.ID, text string) api.ID {
+// The draft and images go as SendWith's.
+func (m *Manager) Replace(e *Env, thread api.ID, text string, draft *api.Draft, images []api.Image) api.ID {
 	th := e.Threads[thread]
 	if th == nil || th.View.Turn == nil {
 		return api.ID{}
 	}
-	return m.submit(e, thread, api.MessageDispatch{Text: text, Mode: api.RestartActive, Replaces: th.View.Turn.Run})
+	return m.submit(e, thread, api.MessageDispatch{Text: text, Mode: api.RestartActive, Replaces: th.View.Turn.Run, Draft: draft, Images: images})
 }
 
 func (m *Manager) Interrupt(e *Env, thread api.ID) api.ID {
@@ -141,9 +149,11 @@ func (m *Manager) CancelResume(e *Env, thread, run api.ID) api.ID {
 	return m.submit(e, thread, api.ResumeCancel{Run: run})
 }
 
-// EditQueued gives a message that waits its turn new words.
-func (m *Manager) EditQueued(e *Env, thread, message api.ID, text string) api.ID {
-	return m.submit(e, thread, api.QueueEdit{Message: message, Text: text})
+// EditQueued gives a message that waits its turn new words, the pieces
+// they were made from, and images: nil keeps those it has, and an empty
+// list takes them out.
+func (m *Manager) EditQueued(e *Env, thread, message api.ID, text string, draft *api.Draft, images *[]api.Image) api.ID {
+	return m.submit(e, thread, api.QueueEdit{Message: message, Text: text, Draft: draft, Images: images})
 }
 
 // CancelQueued takes a message out of the queue.
@@ -413,6 +423,21 @@ func (m *Manager) Dismiss(e *Env, thread, command api.ID) {
 	}
 }
 
+// hasImages is whether body gives a message images.
+func hasImages(body api.Intent) bool {
+	switch b := body.(type) {
+	case api.MessageDispatch:
+		return len(b.Images) > 0
+	case api.QueueEdit:
+		return b.Images != nil && len(*b.Images) > 0
+	}
+	return false
+}
+
+// submitDeadline is how long a submit of body may take, its images'
+// bytes counted.
+func submitDeadline(body api.Intent) time.Duration { return api.SubmitDeadline(submitTimeout, body) }
+
 func (m *Manager) submit(e *Env, thread api.ID, body api.Intent) api.ID {
 	th := e.Threads[thread]
 	if th == nil || m.ShownBy(e) != e {
@@ -435,6 +460,13 @@ func (m *Manager) send(e *Env, th *Thread, cmd api.Command) {
 	s := e.session
 	if s == nil {
 		m.submitted(e, cmd, api.Receipt{}, errNoEngine)
+		return
+	}
+	// An engine that says nothing of images would drop them unseen.
+	noImages := &api.RejectedError{Reason: "update " + e.Name + " to send images"}
+	images := hasImages(cmd.Body)
+	if !s.images && images {
+		m.submitted(e, cmd, api.Receipt{}, noImages)
 		return
 	}
 	prev, done := th.last, make(chan struct{})
@@ -475,7 +507,7 @@ func (m *Manager) send(e *Env, th *Thread, cmd api.Command) {
 			return
 		}
 		defer func() { <-e.slots }()
-		ctx, cancel := context.WithTimeout(ectx, submitTimeout)
+		ctx, cancel := context.WithTimeout(ectx, submitDeadline(cmd.Body))
 		defer cancel()
 		var r api.Receipt
 		var err error
@@ -483,6 +515,11 @@ func (m *Manager) send(e *Env, th *Thread, cmd api.Command) {
 			if s.ctx.Err() != nil {
 				if s = m.next(ctx, e); s == nil {
 					err = errNoEngine
+					break
+				}
+				// The session that took over may be another engine's.
+				if !s.images && images {
+					err = noImages
 					break
 				}
 			}

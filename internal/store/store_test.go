@@ -494,7 +494,7 @@ func TestAnOlderDatabaseUpgrades(t *testing.T) {
 			updated_at INTEGER NOT NULL, CHECK ((disposition = 1) = (until IS NOT NULL))) STRICT;
 		INSERT INTO threads_v1 SELECT id, workspace, title, model, access, revision, owner_epoch, generation, disposition, until, updated_at FROM threads;
 		DROP TABLE threads;
-		ALTER TABLE threads_v1 RENAME TO threads;` + runsV6 + runsV12 + runsV13 + runsV14 + runsV19 + commandsV7 + `
+		ALTER TABLE threads_v1 RENAME TO threads;` + runsV6 + runsV12 + runsV13 + runsV14 + runsV19 + commandsV7 + messagesV23 + `
 		PRAGMA user_version = 1;`); err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +541,7 @@ func TestAnArchivedThreadUpgradesSettled(t *testing.T) {
 			disposition, until, updated_at, deleted FROM threads;
 		DROP TABLE threads;
 		ALTER TABLE threads_v3 RENAME TO threads;
-		UPDATE threads SET disposition = 3;` + runsV6 + runsV12 + runsV13 + runsV14 + runsV19 + commandsV7 + `
+		UPDATE threads SET disposition = 3;` + runsV6 + runsV12 + runsV13 + runsV14 + runsV19 + commandsV7 + messagesV23 + `
 		PRAGMA user_version = 3;`); err != nil {
 		t.Fatal(err)
 	}
@@ -704,10 +704,18 @@ func downgrade(t *testing.T, path, sqlText string, version int) {
 	if version < 23 {
 		sqlText = takenOverV22 + sqlText
 	}
+	if version < 24 {
+		sqlText += messagesV23
+	}
 	if _, err := db.Exec(`PRAGMA foreign_keys = OFF;` + sqlText + fmt.Sprintf(`PRAGMA user_version = %d;`, version)); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// The messages table up to version 23, before a message kept its images.
+const messagesV23 = `
+	ALTER TABLE messages DROP COLUMN images;
+`
 
 const indexesV17 = `
 	DROP INDEX IF EXISTS events_by_thread_type;
@@ -1764,8 +1772,8 @@ func TestAVersion17DatabaseUpgradesWithIndexes(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 23 {
-		t.Fatalf("user_version = %d (%v), want 23", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 24 {
+		t.Fatalf("user_version = %d (%v), want 24", version, err)
 	}
 	for _, idx := range []string{"events_by_thread_type", "threads_live_updated", "threads_by_parent"} {
 		var count int
@@ -2169,8 +2177,8 @@ func TestAVersion18DatabaseLosesTheReceiptPruningLeftovers(t *testing.T) {
 		(SELECT COUNT(*) FROM meta WHERE key = 'commands_pruned')`).Scan(&version, &index, &mark); err != nil {
 		t.Fatal(err)
 	}
-	if version != 23 || index != 0 || mark != 0 {
-		t.Fatalf("after the upgrade: user_version %d, commands_by_seq %d, watermark %d; want 23, 0, 0", version, index, mark)
+	if version != 24 || index != 0 || mark != 0 {
+		t.Fatalf("after the upgrade: user_version %d, commands_by_seq %d, watermark %d; want 24, 0, 0", version, index, mark)
 	}
 }
 

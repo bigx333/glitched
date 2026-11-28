@@ -1993,12 +1993,14 @@ func TestAHeldChordLetGoWithARepeatStillQueuedAnswersNoCard(t *testing.T) {
 	}
 }
 
-// A held ⌘⏎ that sent the draft beside a pasted image, which stays in the
-// composer, stops no turn: its ⏎ repeating finds the composer holding the
-// image and no words, and leaves the card waiting, the agent on it.
+// A held ⌘⏎ that sent the draft beside a pasted image that can't go with
+// it, which stays in the composer, stops no turn: its ⏎ repeating finds
+// the composer holding the image and no words, and leaves the card
+// waiting, the agent on it.
 func TestAHeldChordThatSentTheDraftBesideAnImageStopsNoTurn(t *testing.T) {
 	h, r := heldCards[0].ask(t)
-	h.a.attachments = []attachment{{name: "Pasted image 1", thumb: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))}}
+	h.a.attachments = []attachment{{name: "Pasted image 1", thumb: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1))),
+		img: &api.Image{Name: "Pasted image 1"}, unsent: "Too big to send"}}
 	steerHeld(t, h, "use the other runner")
 	if len(h.a.attachments) != 1 {
 		t.Fatalf("the steer took the image; the composer holds %d attachments", len(h.a.attachments))
@@ -2095,24 +2097,27 @@ func TestAHeldChordThatQueuedTheDraftStopsNoTurnFromTheCompactComposer(t *testin
 
 // A held ⌘⏎ that saved the edit of a queued message does nothing more
 // while ⌘ stays down: the edit ended, its ⏎ repeating finds the composer
-// empty, and answers no waiting card, nor stops the agent at work. ⌘ let
-// go and pressed again, ⌘⏎ does.
+// empty, or holding only the draft the edit set aside, and answers no
+// waiting card, sends nothing, nor stops the agent at work. ⌘ let go and
+// pressed again, ⌘⏎ does.
 func TestAHeldChordThatSavedAQueuedEditDoesNothingMore(t *testing.T) {
 	edit := func(t *testing.T, h *harness) {
 		t.Helper()
 		th := h.a.current()
 		h.a.backend.Send(th.env, th.id(), "Queued.", api.AfterActive)
 		h.until("the queued row", func() bool { return slices.Equal(queueTexts(h), []string{"Queued."}) && h.tt.HasText("Queued.") })
+		// The queue's card grows up into sight.
+		h.tt.Advance(time.Second)
 		h.click("Edit")
-		h.until("the edit", func() bool { return h.tt.HasText("Save") })
-		h.a.queueEditing.text = "Queued, edited."
+		h.until("the edit", func() bool { return h.a.editing(h.a.current()) && h.a.draft == "Queued." })
+		h.a.draft = "Queued, edited."
 		h.tt.Frame()
 		h.tt.HoldModifiers(ui.Cmd)
 		h.tt.Frame()
 		h.tt.Advance(100 * time.Millisecond)
 		h.tt.Key(ui.Cmd, ui.KeyEnter)
 		h.until("the edit saved", func() bool {
-			return slices.Equal(queueTexts(h), []string{"Queued, edited."}) && !h.tt.HasText("Save")
+			return slices.Equal(queueTexts(h), []string{"Queued, edited."}) && !h.a.editing(h.a.current())
 		})
 	}
 	t.Run("card waiting", func(t *testing.T) {
@@ -2155,6 +2160,24 @@ func TestAHeldChordThatSavedAQueuedEditDoesNothingMore(t *testing.T) {
 		h.tt.Key(ui.Cmd, ui.KeyEnter)
 		h.tt.Frame()
 		h.until("the stop", func() bool { return stops.Load() == 1 })
+	})
+	t.Run("draft set aside", func(t *testing.T) {
+		h, _ := asking(t, runTests)
+		h.a.draft = "Mine."
+		h.tt.Frame()
+		edit(t, h)
+		if h.a.draft != "Mine." {
+			t.Fatalf("the edit saved, the composer holds %q, want the draft it set aside", h.a.draft)
+		}
+		for i := range 60 {
+			h.tt.Advance(33 * time.Millisecond)
+			h.tt.KeyRepeat(ui.Cmd, ui.KeyEnter)
+			h.p.run()
+			h.tt.Frame()
+			if h.a.draft != "Mine." {
+				t.Fatalf("⏎ %d ms into the hold of the ⌘⏎ that saved the edit sent the draft it gave back", (i+1)*33)
+			}
+		}
 	})
 }
 

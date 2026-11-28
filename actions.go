@@ -56,12 +56,25 @@ func (a *app) messageActions(c *ui.Context, t thread, es []entry, i int, pointed
 				}
 			case "message.edit":
 				if action(c, "edit", icPencil, "Edit & resend", false).Clicked() {
-					a.draft, a.code, a.composerOpened = e.text, codeBlock{}, true
+					// The message whole, as it was made: its words, or
+					// code blocks, in place of the composer's, and its
+					// chips and images after the user's own. An edit of
+					// a queued message ends first, left as it was.
+					a.cancelQueueEdit()
+					p := a.loadPieces(t, e.text, e.draft, e.images)
+					p.attachments = withChips(a.attachments, p.attachments)
+					a.setPieces(p)
+					a.composerOpened = true
 				}
 			case "message.retry":
 				asked, ok := askedBefore(es, i)
 				if action(c, "retry", icRotate, "Retry", !ok || t.View.Live()).Clicked() {
-					a.backend.Send(t.env, t.id(), asked, api.SteerActive)
+					// Its images as refs: the engine keeps their bytes.
+					var refs []api.Image
+					for _, im := range asked.images {
+						refs = append(refs, im.Ref())
+					}
+					a.backend.SendWith(t.env, t.id(), asked.text, api.SteerActive, asked.draft, refs)
 					a.listFor(t.id()).ScrollToEnd()
 				}
 			case "message.fork":
@@ -226,13 +239,13 @@ func itemIndex(n *widget.Node) int {
 
 // askedBefore is the message the reply es[i] answers: the last one sent
 // before it.
-func askedBefore(es []entry, i int) (string, bool) {
+func askedBefore(es []entry, i int) (entry, bool) {
 	for ; i >= 0; i-- {
 		if es[i].kind == entryUser && es[i].failed.Err == nil {
-			return es[i].text, true
+			return es[i], true
 		}
 	}
-	return "", false
+	return entry{}, false
 }
 
 // pluginMenuItems end a menu with the commands plugins put in it, after a

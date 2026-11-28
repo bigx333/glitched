@@ -277,8 +277,8 @@ func asciiNotice(c *ui.Context) {
 const cutLines, cutChars, cutPathChars, cutNameChars = 8, 600, 100, 60
 
 // cardRoom is what a waiting card's texts leave of the timeline's pane
-// besides the composer's room: the timeline's top padding, and the card's
-// header and answers. cardTextsMin is the least the texts get.
+// besides the room under its end (timelineRoom): its top padding, and the
+// card's header and answers. cardTextsMin is the least the texts get.
 const cardRoom, cardTextsMin = 100, 64
 
 // inView holds a waiting card's texts, which scroll in it once they are
@@ -294,7 +294,7 @@ func (a *app) inView(c *ui.Context, t thread, request api.ID) (ui.Element, *ui.S
 	if a.paneAt.H > 0 {
 		// cardRoom holds one line of answers; a row that wrapped takes
 		// its lines past the first from the texts.
-		texts.MaxHeight(max(cardTextsMin, a.paneAt.H-composerRoom-a.agentsRoom(t)-cardRoom-a.drew[request].wrapped))
+		texts.MaxHeight(max(cardTextsMin, a.paneAt.H-a.timelineRoom(t)-cardRoom-a.drew[request].wrapped))
 	}
 	return texts, st
 }
@@ -531,7 +531,7 @@ func (a *app) inFull(t thread) ui.Rect {
 	if a.composerAt.H <= 0 || a.blind {
 		return ui.Rect{}
 	}
-	v.H = min(v.H-composerRoom-a.agentsRoom(t), a.composerAt.Y-v.Y)
+	v.H = min(v.H-a.timelineRoom(t), a.composerAt.Y-v.Y)
 	return v
 }
 

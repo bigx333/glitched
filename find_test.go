@@ -498,7 +498,7 @@ func TestFindWaitsForCachedQueueEditCatchup(t *testing.T) {
 	id := h.a.backend.Send(h.local(), th.id(), "old draft", api.Defer)
 	h.until("held draft", func() bool { return len(th.Transcript.Queue) == 1 && len(th.Pending) == 0 })
 	h.answered(dir, "Other", "unrelated")
-	h.a.backend.EditQueued(h.local(), th.id(), id, "needle needle needle needle")
+	h.a.backend.EditQueued(h.local(), th.id(), id, "needle needle needle needle", nil, nil)
 	h.until("edit committed", func() bool { return len(th.Pending) == 0 })
 
 	h.a.openCommandPalette()

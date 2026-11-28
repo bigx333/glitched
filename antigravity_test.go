@@ -221,6 +221,8 @@ func TestSteeringAnAntigravityTurn(t *testing.T) {
 			} else {
 				h.tt.Key(ui.Cmd, ui.KeyEnter)
 				h.until("the message queued", func() bool { return h.a.current().View.Queued == 1 && h.tt.HasText("Send now") })
+				// The queue's card grows up into sight.
+				h.tt.Advance(time.Second)
 				h.click("Send now")
 			}
 			h.until("the turn's end", func() bool { v := h.a.current().View; return v.LastTurn != nil && v.LastTurn.Run == run })

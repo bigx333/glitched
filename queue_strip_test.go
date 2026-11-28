@@ -33,9 +33,9 @@ func queueTexts(h *harness) []string {
 
 // The messages that wait their turn are listed over the composer, not in
 // the timeline, each with what can be done with it: Remove takes one out,
-// Move down and Move up move it past its neighbour, Edit changes its words in place,
-// ⌘⏎ saving them and Escape leaving them, and Send now hands it to the
-// agent's turn. None of it stops the run.
+// Move down and Move up move it past its neighbour, Edit changes its words
+// in the main composer, ⌘⏎ saving them and Escape leaving them, and Send
+// now hands it to the agent's turn. None of it stops the run.
 func TestTheQueueOverTheComposerManagesEachMessage(t *testing.T) {
 	h, th := asking(t, runTests)
 	run := h.a.current().View.Turn.Run
@@ -45,6 +45,8 @@ func TestTheQueueOverTheComposerManagesEachMessage(t *testing.T) {
 	h.until("the three queued over the composer", func() bool {
 		return slices.Equal(queueTexts(h), []string{"First queued.", "Second queued.", "Third queued."}) && h.tt.HasText("Third queued.")
 	})
+	// The queue's card grows up into sight.
+	h.tt.Advance(time.Second)
 	for _, e := range entriesOf(h.a.current()) {
 		if e.kind == entryUser && e.text != "Run the sidebar tests." {
 			t.Fatalf("the timeline lists %q, which waits its turn in the queue", e.text)
@@ -53,22 +55,24 @@ func TestTheQueueOverTheComposerManagesEachMessage(t *testing.T) {
 
 	h.click("Remove")
 	h.until("the first removed", func() bool { return slices.Equal(queueTexts(h), []string{"Second queued.", "Third queued."}) })
+	// The row that went fades out where it was.
+	h.tt.Advance(time.Second)
 	h.click("Move down")
 	h.until("the second moved down", func() bool { return slices.Equal(queueTexts(h), []string{"Third queued.", "Second queued."}) })
 	h.click("Move up")
 	h.until("the second moved back up", func() bool { return slices.Equal(queueTexts(h), []string{"Second queued.", "Third queued."}) })
 
 	h.click("Edit")
-	h.until("the edit", func() bool { return h.tt.HasText("Save") })
+	h.until("the edit", func() bool { return editOpen(h) })
 	h.tt.Key(0, ui.KeyEscape)
-	h.until("the edit left", func() bool { return !h.tt.HasText("Save") && h.tt.HasText("Edit") })
+	h.until("the edit left", func() bool { _, edit := h.tt.Access("Edit"); return !editOpen(h) && edit })
 	h.click("Edit")
-	h.until("the edit again", func() bool { return h.tt.HasText("Save") })
-	h.a.queueEditing.text = "Second, shorter."
-	h.tt.Frame()
+	h.until("the edit again", func() bool { return editOpen(h) && h.a.draft == "Second queued." })
+	h.tt.Key(ui.Cmd, ui.KeyA)
+	h.tt.Type("Second, shorter.")
 	h.tt.Key(ui.Cmd, ui.KeyEnter)
 	h.until("the edit saved", func() bool {
-		return slices.Equal(queueTexts(h), []string{"Second, shorter.", "Third queued."}) && !h.tt.HasText("Save")
+		return slices.Equal(queueTexts(h), []string{"Second, shorter.", "Third queued."}) && !editOpen(h)
 	})
 	if v := h.a.current().View; v.Turn == nil || v.Turn.Run != run || v.Run != api.RunWaiting {
 		t.Fatalf("saving with ⌘⏎ changed the run: %v, %+v; want it waiting on its approval", v.Run, v.Turn)
@@ -336,9 +340,10 @@ func tabTo(t *testing.T, h *harness, name string) {
 	t.Fatalf("Tab never reached %q", name)
 }
 
-// A queued message's words are edited from the keyboard alone: the area
-// they're edited in says what it is, and as the edit ends, saved or not,
-// the focus goes back to the row's Edit.
+// A queued message's words are edited from the keyboard alone: Edit
+// gives the focus to the main composer, holding them; saved, the focus
+// stays in the composer, the user's draft back in it, and left, it goes
+// back to the row's Edit.
 func TestAQueuedMessageIsEditedFromTheKeyboard(t *testing.T) {
 	h := enterReady(t, burst{}, "Start work.")
 	h.until("the agent at work", func() bool { return h.a.current().View.Run == api.RunRunning })
@@ -348,26 +353,30 @@ func TestAQueuedMessageIsEditedFromTheKeyboard(t *testing.T) {
 	tabTo(t, h, "Edit")
 	h.tt.Key(0, ui.KeyEnter)
 	h.tt.Frame()
-	if n, ok := focusedNode(h); !ok || !n.Multiline || n.Name != "Edit queued message" {
-		t.Fatalf("Edit gave the focus to %+v; want the area named Edit queued message", n)
+	h.tt.Frame()
+	if n, ok := focusedNode(h); !ok || !n.Multiline || !editOpen(h) {
+		t.Fatalf("Edit gave the focus to %+v; want the composer, editing", n)
 	}
 	h.tt.Key(ui.Cmd, ui.KeyA)
 	h.tt.Type("Changed by keyboard")
-	h.tt.Key(ui.Cmd, ui.KeyEnter)
+	h.tt.Key(0, ui.KeyEnter)
 	h.until("the edit saved", func() bool { q := queueTexts(h); return len(q) == 1 && q[0] == "Changed by keyboard" })
-	if n, ok := focusedNode(h); !ok || n.Name != "Edit" {
-		t.Errorf("after the save the focus is on %+v; want the row's Edit", n)
+	h.tt.Frame()
+	if n, ok := focusedNode(h); !ok || !n.Multiline || editOpen(h) {
+		t.Errorf("after the save the focus is on %+v; want the composer", n)
 	}
 	tabTo(t, h, "Edit")
 	h.tt.Key(0, ui.KeyEnter)
 	h.tt.Frame()
+	h.tt.Frame()
 	h.tt.Type("Discard this")
 	h.tt.Key(0, ui.KeyEscape)
+	h.tt.Frame()
 	h.tt.Frame()
 	if n, ok := focusedNode(h); !ok || n.Name != "Edit" {
 		t.Errorf("after Escape the focus is on %+v; want the row's Edit", n)
 	}
-	if q := queueTexts(h); h.tt.HasText("Save") || q[0] != "Changed by keyboard" {
+	if q := queueTexts(h); editOpen(h) || q[0] != "Changed by keyboard" {
 		t.Fatalf("Escape kept the edit: %q", q)
 	}
 }

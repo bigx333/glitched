@@ -60,6 +60,7 @@ func TestALinksSocketMayCallOnlyItsMethods(t *testing.T) {
 		Skills:    struct{ skillsRole }{},
 		Replies:   linkReplies{},
 		Terminals: struct{ Terminals }{},
+		Images:    struct{ Images }{},
 		Authorize: func(_ *http.Request, proved func(Key) bool) (Grant, error) {
 			for _, token := range []string{"link", "full"} {
 				if k := KeyOf(token); proved(k) {
@@ -96,6 +97,7 @@ func TestALinksSocketMayCallOnlyItsMethods(t *testing.T) {
 		"skills.list", "skills.sync", "skills.put", "skills.drop",
 		"hub.append", "hub.acked", "hub.events", "hub.follow",
 		"terminal.open", "terminal.input", "terminal.resize", "terminal.claim",
+		"image.get",
 	}
 	for _, name := range slices.Concat(allowed, refused) {
 		if methods[name] == nil {

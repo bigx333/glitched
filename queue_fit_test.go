@@ -229,7 +229,7 @@ func TestARowBeingEditedLeavesSendNowItsLabel(t *testing.T) {
 		t.Fatalf("setup: at 760 points the long message leaves Send now its label")
 	}
 	h.click("Edit")
-	h.until("the edit", func() bool { return h.tt.HasText("Save") })
+	h.until("the edit", func() bool { return editOpen(h) })
 	h.tt.Advance(time.Second)
 	if !labelled(t, h.tt) {
 		t.Errorf("with the long message being edited, the sibling's Send now is an icon")

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1029,11 +1027,13 @@ func TestTimelineFollowsEnd(t *testing.T) {
 }
 
 // Files dropped or picked become chips over the draft, and go with the
-// message sent, as their paths; a long paste becomes one too.
+// message sent, an image as itself and others as their paths; a long
+// paste becomes one too.
 func TestAttachments(t *testing.T) {
 	h := start(t, tempDir(t))
 	a, tt := h.a, h.tt
 	a.attachFiles([]string{"go.mod", "resources/icon.png"})
+	h.prepared()
 	tt.Frame()
 	if !tt.HasText("go.mod") || !tt.HasText("icon.png") {
 		t.Fatalf("chips missing: %q", tt.Texts())
@@ -1056,8 +1056,8 @@ func TestAttachments(t *testing.T) {
 	a.draft = "look"
 	a.send(a.current())
 	es := entriesOf(a.current())
-	if len(a.attachments) != 0 || len(es) != 1 || es[0].text != "look\n\n@resources/icon.png\n\n"+strings.Repeat("x\n", longPaste-1)+"x" {
-		t.Errorf("sent %q: the message should take the attachments, the file by its path", texts(es))
+	if len(a.attachments) != 0 || len(es) != 1 || es[0].text != "look\n\n"+strings.Repeat("x\n", longPaste-1)+"x" {
+		t.Errorf("sent %q: the message should take the attachments, the image as itself, not its path", texts(es))
 	}
 }
 
@@ -1087,43 +1087,6 @@ func TestAttachmentsAServerCantRead(t *testing.T) {
 	h.tt.Advance(time.Second)
 	if h.tt.HasText("Not on") || a.message(a.current()) != "@go.mod" {
 		t.Errorf("on this machine's thread the file should go: message %q, window %q", a.message(a.current()), h.tt.Texts())
-	}
-}
-
-// A pasted image stays in the composer, which says images aren't sent yet;
-// alone, it leaves Send as it is with nothing to send.
-func TestPastedImagesStay(t *testing.T) {
-	h := start(t, tempDir(t))
-	a := h.a
-	a.settings.wind = false
-	send := func() color.Color {
-		h.tt.Frame()
-		h.tt.Advance(time.Second)
-		r, ok := h.tt.Find("Send")
-		if !ok {
-			t.Fatalf("no Send in %q", h.tt.Texts())
-		}
-		return h.tt.Image().At(int(r.X+3), int(r.Y+r.H/2))
-	}
-	nothing := send()
-	a.attachments = []attachment{{name: "Pasted image 1", thumb: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))}}
-	if got := send(); got != nothing || !h.tt.HasText("Images aren't sent yet") {
-		t.Fatalf("with an image alone Send is %v, want %v as with nothing to send; the window shows %q", got, nothing, h.tt.Texts())
-	}
-	h.tt.Key(ui.Cmd, ui.KeyEnter)
-	if !a.selected.IsZero() {
-		t.Fatal("an image alone started a thread")
-	}
-	a.draft = "look"
-	if send() == nothing {
-		t.Fatal("with a draft Send still looks like nothing to send")
-	}
-	if err := h.tt.Click("Send"); err != nil {
-		t.Fatal(err)
-	}
-	es := entriesOf(a.current())
-	if len(es) != 1 || es[0].text != "look" || len(a.attachments) != 1 {
-		t.Errorf("sent %q, keeping %d attachments: the image should stay", texts(es), len(a.attachments))
 	}
 }
 

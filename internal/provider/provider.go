@@ -374,13 +374,26 @@ type Action interface{ action() }
 // Start sends the run's message. Do returns nil only once the message is
 // written to the agent, so a run that takes up a rewind is known to have
 // handed it what the message holds; an error means it was never sent.
-type Start struct{ Text string }
+// Images go with Text, in the order the messages gave them.
+type Start struct {
+	Text   string
+	Images []Image
+}
 
-// Steer sends Text into the turn at work. Message is the queued message
-// it carries, which TurnEnded's Untaken names; an adapter may ignore it.
+// Steer sends Text and Images into the turn at work. Message is the
+// queued message it carries, which TurnEnded's Untaken names; an adapter
+// may ignore it.
 type Steer struct {
 	Text    string
 	Message api.ID
+	Images  []Image
+}
+
+// Image is a picture for the agent: its bytes, of Type, one of
+// api.ImageTypes.
+type Image struct {
+	Type string
+	Data []byte
 }
 
 type Interrupt struct{}

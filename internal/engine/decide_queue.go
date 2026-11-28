@@ -15,6 +15,9 @@ func (d *decision) dispatch(id api.ID, m api.MessageDispatch) error {
 	if m.Mode > api.Defer {
 		return rejected("unknown dispatch mode")
 	}
+	if err := checkSend(m.Text, m.Images, m.Draft); err != nil {
+		return err
+	}
 	if d.t.Access > api.AccessFull {
 		return rejected("thread access is above the client's ceiling")
 	}
@@ -65,7 +68,7 @@ func (d *decision) dispatch(id api.ID, m api.MessageDispatch) error {
 			return err
 		}
 	}
-	q := api.MessageQueued{Message: id, Text: m.Text, Mode: m.Mode, Pos: d.t.pos(false), Held: m.Mode == api.Defer, By: d.by, Replaces: m.Replaces, Auto: m.Auto}
+	q := api.MessageQueued{Message: id, Text: m.Text, Mode: m.Mode, Pos: d.t.pos(false), Held: m.Mode == api.Defer, By: d.by, Replaces: m.Replaces, Auto: m.Auto, Images: m.Images, Draft: m.Draft}
 	switch {
 	case m.Mode == api.RestartActive:
 		q.Pos = d.t.pos(true)
@@ -96,7 +99,7 @@ func (d *decision) dispatch(id api.ID, m api.MessageDispatch) error {
 		if err := d.emit(api.MessageClaimed{Message: id, Run: live.ID}); err != nil {
 			return err
 		}
-		d.effects = append(d.effects, SteerTurn{Run: live.ID, Message: id, Text: m.Text})
+		d.effects = append(d.effects, SteerTurn{Run: live.ID, Message: id, Text: m.Text, Images: m.Images})
 	case m.Mode == api.RestartActive && live != nil:
 		return d.stop(*live)
 	}
@@ -161,24 +164,26 @@ func (d *decision) place(message, before api.ID) (int64, error) {
 }
 
 // admit starts message's turn. The wakes that wait go in with it, claimed
-// by its run: the reports first, so the user's words come last. A wake's
-// run keeps prior, the thread's UpdatedAt before it, for a dismissal.
+// by its run: the reports first, so the user's words come last. The turn
+// takes the images of what it gives, in the same order; a wake has none. A
+// wake's run keeps prior, the thread's UpdatedAt before it, for a dismissal.
 func (d *decision) admit(message api.ID, prior time.Time) error {
 	if !d.runs() {
 		return nil
 	}
 	m := d.t.Queue[d.t.messageAt(message)]
 	var texts []string
+	var images []api.Image
 	var with []api.ID
 	for _, w := range d.t.Queue {
 		if w.waking() && w.ID != message {
-			texts, with = append(texts, w.Text), append(with, w.ID)
+			texts, images, with = append(texts, w.Text), append(images, w.Images...), append(with, w.ID)
 		}
 	}
 	if m.waking() {
-		texts = append([]string{m.Text}, texts...)
+		texts, images = append([]string{m.Text}, texts...), append(slices.Clone(m.Images), images...)
 	} else {
-		texts = append(texts, m.Text)
+		texts, images = append(texts, m.Text), append(images, m.Images...)
 	}
 	gen := d.t.Generation + 1
 	admitted := api.TurnAdmitted{Run: message, Generation: gen}
@@ -194,7 +199,7 @@ func (d *decision) admit(message api.ID, prior time.Time) error {
 		}
 	}
 	d.effects = append(d.effects, StartTurn{
-		Run: message, Generation: gen, Text: strings.Join(texts, "\n\n"), Workspace: d.t.Workspace, Model: d.t.Model, Access: d.t.Access,
+		Run: message, Generation: gen, Text: strings.Join(texts, "\n\n"), Workspace: d.t.Workspace, Model: d.t.Model, Access: d.t.Access, Images: images,
 	})
 	return nil
 }
@@ -389,18 +394,31 @@ func (d *decision) queued(id api.ID) (Message, error) {
 	return Message{}, rejected("the message no longer waits in the queue")
 }
 
+// edit gives a message new words, and the images it names, or keeps its
+// own. One that changes neither and sends no draft records nothing: a
+// draft alone is new to the clients that show it.
 func (d *decision) edit(b api.QueueEdit) error {
 	m, err := d.queued(b.Message)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(b.Text) == "" {
-		return rejected("a message needs words; take it out of the queue instead")
+	images := m.Images
+	if b.Images != nil {
+		images = *b.Images
+		if len(images) == 0 {
+			images = nil
+		}
 	}
-	if b.Text == m.Text {
+	if strings.TrimSpace(b.Text) == "" && len(images) == 0 {
+		return rejected("a message needs words or an image; take it out of the queue instead")
+	}
+	if err := checkSend(b.Text, images, b.Draft); err != nil {
+		return err
+	}
+	if b.Text == m.Text && slices.EqualFunc(images, m.Images, api.Image.Equal) && b.Draft == nil {
 		return nil
 	}
-	return d.emit(api.MessageEdited{Message: m.ID, Text: b.Text})
+	return d.emit(api.MessageEdited{Message: m.ID, Text: b.Text, Images: images, Draft: b.Draft})
 }
 
 func (d *decision) cancel(b api.QueueCancel) error {
@@ -462,7 +480,7 @@ func (d *decision) steer(b api.QueueSteer) error {
 	if err := d.emit(api.MessageClaimed{Message: m.ID, Run: live.ID, Steer: true}); err != nil {
 		return err
 	}
-	d.effects = append(d.effects, SteerTurn{Run: live.ID, Message: m.ID, Text: m.Text})
+	d.effects = append(d.effects, SteerTurn{Run: live.ID, Message: m.ID, Text: m.Text, Images: m.Images})
 	return nil
 }
 

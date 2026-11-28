@@ -65,6 +65,10 @@ type Server struct {
 	Search Searcher
 	// Terminals serves engine-owned workspace PTYs for any admitted client.
 	Terminals Terminals
+	// Images gives back the images the engine keeps, by hash, to a client
+	// the server admits with a full grant: never a link's, which reaches
+	// only the threads it started.
+	Images Images
 	// Authorize admits a socket whose client proved, in the handshake, that
 	// it holds one of the keys Authorize knows. proved reports whether the
 	// proof was made with a key; Authorize asks it of every key it knows,
@@ -480,6 +484,16 @@ func recordTermClient(ctx context.Context, id string) {
 	}
 }
 
+// Images are the images an engine keeps, by the sha256 of their bytes.
+type Images interface {
+	Image(ctx context.Context, hash string) (api.ImageBytes, error)
+}
+
+// imageQuery asks for the image of Hash.
+type imageQuery struct {
+	Hash string `json:"hash"`
+}
+
 // Asks are what glitched mcp asks of the engine for request_credentials.
 type Asks interface {
 	AskCredentials(ctx context.Context, a api.Ask) (api.Asked, error)
@@ -868,6 +882,11 @@ func (s *Server) methods() map[string]handler {
 		m["terminal.claim"] = callHandler(func(ctx context.Context, req api.TerminalClaim) (api.TerminalLease, error) {
 			recordTermClient(ctx, req.Client)
 			return tm.TerminalClaim(ctx, req)
+		})
+	}
+	if im := s.Images; im != nil {
+		m["image.get"] = callHandler(func(ctx context.Context, q imageQuery) (api.ImageBytes, error) {
+			return im.Image(ctx, q.Hash)
 		})
 	}
 	if h := s.Hub; h != nil {

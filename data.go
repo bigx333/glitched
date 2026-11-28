@@ -205,6 +205,10 @@ type entry struct {
 	// turn is the run a turn's last reply is of, once the run ended: a
 	// fork can go on from there.
 	turn api.ID
+	// images and draft are a message's, as it was sent: Retry sends them
+	// again.
+	images []api.Image
+	draft  *api.Draft
 }
 
 // fileChange is a file the agent's edits name, when they last moved, and
@@ -314,7 +318,7 @@ func pendingEntries(pending []client.Pending, listed func(api.ID) bool) []entry 
 		if !ok || listed(p.Command) {
 			continue
 		}
-		e := entry{key: "m/" + p.Command.String(), kind: entryUser, text: m.Text, note: "Sending…"}
+		e := entry{key: "m/" + p.Command.String(), kind: entryUser, text: m.Text, note: "Sending…", images: m.Images, draft: m.Draft}
 		if p.Err != nil {
 			e.note, e.failed = "Not sent: "+why(p.Err), p
 		}
@@ -600,7 +604,7 @@ func userEntry(u *client.UserEntry) entry {
 	if u.Reason != "" {
 		note += ": " + u.Reason
 	}
-	return entry{key: "m/" + u.Message.String(), kind: entryUser, seq: u.Seq, text: u.Text, note: note, at: u.At, retry: unfinished(u.End), run: u.Run()}
+	return entry{key: "m/" + u.Message.String(), kind: entryUser, seq: u.Seq, text: u.Text, note: note, at: u.At, retry: unfinished(u.End), run: u.Run(), images: u.Images, draft: u.Draft}
 }
 
 // ranFor is how long a turn that ended so ran, zero while it runs.
@@ -956,6 +960,7 @@ func failed(t thread) bool {
 
 // select_ shows the thread in the chat, read.
 func (a *app) select_(t thread) {
+	a.leaveEdit(t)
 	a.selected, a.dockJump, a.chosen, a.asked, a.revealing = t.id(), false, api.ID{}, nil, api.ID{}
 	a.follow()
 	if a.router.Path() != "/" {

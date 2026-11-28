@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -30,7 +31,9 @@ func (a *app) focused() bool { return a.win == nil || a.win.IsFocused() }
 
 func (a *app) chatPage(c *ui.Context) {
 	t := a.current()
+	a.keepQueueEdit(t)
 	a.takeBack(c, t)
+	a.takeBackEdits(c, t)
 	// What the chat shows is read, up to the last turn its transcript
 	// has, while the window has focus.
 	if a.focused() {
@@ -64,6 +67,8 @@ func (a *app) chatPage(c *ui.Context) {
 			a.dockMorph(pane, t)
 			// Before the timeline, which leaves the strip's room as it moves.
 			a.agentsMorph(pane, t)
+			// So does the queue's card.
+			a.queueMorph(pane, t)
 			a.windBackground(c, pane)
 			pane.Children(func() {
 				if a.windDraw != nil && a.settings.wind {
@@ -264,11 +269,12 @@ func blink(t float32) float32 {
 }
 
 // threadTitle is the title of a thread started with text: about, what
-// text says without the quotes before it, when it says anything else.
+// text says without the quotes before it, when it says anything else; or
+// Image, started with images alone.
 func threadTitle(text, about string) string {
 	title := strings.TrimSpace(about)
 	if title == "" {
-		title = text
+		title = cmp.Or(text, "Image")
 	}
 	if r := []rune(title); len(r) > 48 {
 		title = string(r[:48]) + "…"

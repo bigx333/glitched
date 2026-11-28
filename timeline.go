@@ -51,7 +51,7 @@ func (a *app) timeline(c *ui.Context, t thread, rs rows) (laid bool) {
 	l.Key = func(j int) any { return v.key(j) }
 	l.FollowEnd = true
 	// The agents strip sits over the composer: the end clears it too.
-	room := composerRoom + a.agentsRoom(t) + a.queueRoom(t)
+	room := a.timelineRoom(t)
 	row := thinkingAt(t, rs)
 	at := v.thinkingPos(row)
 	if a.stepsSayWorking(t, rs, row) {
@@ -113,6 +113,19 @@ func (a *app) timeline(c *ui.Context, t thread, rs rows) (laid bool) {
 	})
 	a.turnMarkers(c, t.id(), rs, l, v)
 	return !leaving && list.Bounds().H > 0
+}
+
+// timelineRoom is the room the timeline leaves under its end for t's
+// composer, and the agents strip and the queue over it. While a card
+// waits on the user, the composer's chips and an edit's bar, as last laid
+// out, have their room too, so that they cover none of the card's
+// answers; a draft still grows over it, its lines read as covered.
+func (a *app) timelineRoom(t thread) float32 {
+	room := composerRoom + a.agentsRoom(t) + a.queueRoom(t)
+	if len(t.View.Requests) > 0 {
+		room += a.piecesH
+	}
+	return room
 }
 
 // thinkingAt is the entry under which the transcript says the agent is at
@@ -450,6 +463,11 @@ func (a *app) entry(c *ui.Context, t thread, rs rows, i int) {
 			}
 		},
 		over: func(box ui.Element) {
+			// A bare body's chips are under the copy, as the bubble is
+			// the copy's.
+			if !acted && e.kind == entryUser && hasChips(e) {
+				a.sentChipsUnder(c, t, e)
+			}
 			if !acted && e.kind == entryUser && e.failed.Err == nil && !t.id().IsZero() {
 				a.messageActions(c, t, rs.es, i, box.Hovered())
 			}
@@ -572,21 +590,31 @@ func (a *app) transcriptBody(c *ui.Context, t thread, rs rows, i int, body *widg
 	}
 	switch e.kind {
 	case entryUser:
+		// A message sent with a draft says its draft's words, its chips
+		// under them; one of chips alone says nothing.
+		text := sentWords(e)
 		words := func() ui.Element {
-			if md := a.userMarkdown(e.key, e.text); md != "" {
+			if md := a.userMarkdown(e.key, text); md != "" {
 				return inset(markdown.View(c, md, &a.userMD))
 			}
-			return inset(ui.Text(c, e.text).Selectable().LineHeight(1.5))
+			return inset(ui.Text(c, text).Selectable().LineHeight(1.5))
 		}
 		if bare {
-			words()
+			if text != "" {
+				words()
+			}
 			return false
 		}
 		r := ui.Row(c).Key(e.key)
 		r.Children(func() {
 			ui.Spacer(c)
 			ui.Column(c).AlignItems(ui.End).Gap(6).MaxWidthPercent(80).Children(func() {
-				words().Padding(10, 14).Radius(16, 16, 4, 16).Background(palette.surface).Border(1, palette.border)
+				if text != "" {
+					words().Padding(10, 14).Radius(16, 16, 4, 16).Background(palette.surface).Border(1, palette.border)
+				}
+				if hasChips(e) {
+					a.draftChips(c, t, e.draft, e.images, false)
+				}
 				if note := e.note; note != "" {
 					e.note = note
 					a.messageNote(c, t, e)

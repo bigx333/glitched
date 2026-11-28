@@ -10,9 +10,9 @@ import (
 // icon, named and with its tooltip. They keep their label only in
 // Glitched's own row in its own composer, whose widths are known before
 // it's laid out, and only while every message being shown fits beside
-// it: in the row's room this frame, less its state, its actions with Send
-// now labelled, and the gaps between them. A row being edited shows no
-// message and no Send now. A plugin's row, or the built-in's in a
+// it, its words and all its chips: in the row's room this frame, less its
+// state, its actions with Send now labelled, and the gaps between them. A
+// row being edited shows no Send now. A plugin's row, or the built-in's in a
 // plugin's composer, lays itself out as it likes, so Send now is an icon
 // there.
 func (a *app) queueCompact(c *ui.Context, q []*client.UserEntry, stateW float32) bool {
@@ -26,7 +26,7 @@ func (a *app) queueCompact(c *ui.Context, q []*client.UserEntry, stateW float32)
 		if u.Message == a.queueEditing.message {
 			continue
 		}
-		if w, _ := c.MeasureText(0, ui.Span{Text: oneLine(u.Text), Size: queueTextSize}); w > room {
+		if w, _ := c.MeasureText(0, ui.Span{Text: queuedWords(u), Size: queueTextSize}); w+queuedChipsW(c, u) > room {
 			return true
 		}
 	}
