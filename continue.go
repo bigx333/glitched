@@ -26,7 +26,7 @@ func continuable(t thread) bool {
 // in a run that replaces it: the engine refuses it once the thread moved
 // on from the view this read, as when another client continued it first.
 func (a *app) continueRun(t thread) api.ID {
-	return a.backend.Replace(t.env, t.id(), api.ContinueText)
+	return a.backend.Replace(t.env, t.id(), api.ContinueText, nil, nil)
 }
 
 // continueButton continues a run left uncertain, beside the Stop that ends

@@ -182,6 +182,14 @@ type Message struct {
 	Pos   int64
 	State QueueState
 	Run   api.ID // set once claimed
+	// Images go to the agent with Text, as refs to bytes the store keeps.
+	Images []api.Image
+}
+
+// Equal is whether m and o are the same, images too.
+func (m Message) Equal(o Message) bool {
+	return m.ID == o.ID && m.Text == o.Text && m.Mode == o.Mode && m.Pos == o.Pos && m.State == o.State && m.Run == o.Run &&
+		slices.EqualFunc(m.Images, o.Images, api.Image.Equal)
 }
 
 // waking is whether m is a wake that waits: a child's report the engine

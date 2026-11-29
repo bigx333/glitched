@@ -234,7 +234,11 @@ func (h *Host) call(e store.Effect, t engine.Thread, lr *liveRun) (o engine.Obse
 
 	case engine.SteerTurn:
 		o = engine.Steered{Message: b.Message}
-		if err = h.act(b.Run, provider.Steer{Text: b.Text, Message: b.Message}); errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		var images []provider.Image
+		if images, err = h.loadImages(h.ctx, b.Images); err != nil {
+			// The agent got nothing, so the message is refused the steer.
+			o = engine.SteerFailed{Message: b.Message, Error: secrets.Redact(err.Error(), h.credentials(e.Thread))}
+		} else if err = h.act(b.Run, provider.Steer{Text: b.Text, Message: b.Message, Images: images}); errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			o = engine.SteerLost{Message: b.Message}
 		} else if err != nil {
 			o = engine.SteerFailed{Message: b.Message, Error: secrets.Redact(err.Error(), h.credentials(e.Thread))}
@@ -386,6 +390,12 @@ func (h *Host) open(ctx context.Context, t engine.Thread, b engine.StartTurn) (p
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	// Before the agent opens: a turn whose images are gone fails with
+	// nothing to close.
+	images, err := h.loadImages(ctx, b.Images)
+	if err != nil {
+		return nil, err
+	}
 	thread := t.ID
 	spec := provider.SessionSpec{
 		Thread: thread, Run: b.Run, Generation: b.Generation, Workspace: b.Workspace, Model: b.Model, Access: b.Access,
@@ -477,7 +487,7 @@ func (h *Host) open(ctx context.Context, t engine.Thread, b engine.StartTurn) (p
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = ag.Do(ctx, provider.Start{Text: text})
+		err = ag.Do(ctx, provider.Start{Text: text, Images: images})
 	}
 	// Sent, the message holds the kept turns whatever a stop does now.
 	if err == nil && took != nil {

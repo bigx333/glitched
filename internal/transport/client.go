@@ -742,6 +742,12 @@ func (e *EndpointClient) Submit(ctx context.Context, cmd api.Command) (api.Recei
 	return r, e.c.call(ctx, "submit", cmd, &r)
 }
 
+// Image is the image the engine keeps under hash.
+func (e *EndpointClient) Image(ctx context.Context, hash string) (api.ImageBytes, error) {
+	var out api.ImageBytes
+	return out, e.c.call(ctx, "image.get", imageQuery{Hash: hash}, &out)
+}
+
 // ChildReply is what a run of a thread on the engine said last.
 func (e *EndpointClient) ChildReply(ctx context.Context, q api.ChildReplyQuery) (api.ChildReply, error) {
 	var r api.ChildReply

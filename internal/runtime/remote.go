@@ -303,7 +303,9 @@ func (h *Host) hear(placeholder api.ID) {
 // create made settled, and goes first: the machine makes the child
 // settled, or already has it and takes c; one it refuses left nothing
 // there. A refusal of c is logged and ends it, as a refused stop of a
-// local child records nothing: the child there stays as it is. A child
+// local child records nothing: the child there stays as it is. A user's
+// message refused, there or on its way for its images, is recorded here
+// as cancelled, saying why. A child
 // lost on the way is lost here too, the stop that didn't reach it said:
 // what runs there is its person's to stop. An answer a machine's link
 // may not send, as one from before links took answers says, is refused
@@ -321,8 +323,12 @@ func (h *Host) remoteCommand(e store.Effect, what string, at api.Remote, create 
 		<-ctx.Done()
 		return nil, h.ctx.Err() == nil
 	}
-	var refused string
+	var refused, why string // why is the refusal as the user reads it
 	var last error
+	// tried is the command a try submitted, which may have reached the
+	// child: each try after sends it as it went, the machine's word on
+	// images and the bytes here aside, as the child may hold it.
+	var tried *api.Command
 	lost, label, ok := h.persist(ctx, func(ctx context.Context) (string, bool, error) {
 		m, label, err := h.reach(ctx, at)
 		if err != nil {
@@ -331,12 +337,41 @@ func (h *Host) remoteCommand(e store.Effect, what string, at api.Remote, create 
 		}
 		defer m.Close()
 		send := func(c api.Command) error {
-			ctx, cancel := context.WithTimeout(ctx, callTimeout)
+			ctx, cancel := context.WithTimeout(ctx, api.SubmitDeadline(callTimeout, c.Body))
 			defer cancel()
 			_, err := m.Submit(ctx, c)
 			return err
 		}
 		var rej *api.RejectedError
+		// A message's images go with their bytes, to a machine that says
+		// it takes them: an older one would drop them unseen.
+		out := c
+		if tried != nil {
+			out = *tried
+		} else if b, ok := c.Body.(api.MessageDispatch); ok && len(b.Images) > 0 {
+			info, err := func() (api.Environment, error) {
+				ctx, cancel := context.WithTimeout(ctx, callTimeout)
+				defer cancel()
+				return m.Info(ctx)
+			}()
+			if err != nil {
+				last = err
+				return label, false, err
+			}
+			if !info.Images {
+				refused = "update " + label + " to send images"
+				why = refused
+				return label, false, nil
+			}
+			if out, err = h.withImageBytes(ctx, c); errors.Is(err, errImageGone) {
+				refused = err.Error()
+				why = refused
+				return label, false, nil
+			} else if err != nil {
+				last = err
+				return label, false, err
+			}
+		}
 		if create != nil {
 			// The machine makes the child settled, or settles the one the
 			// first create made, in the commit it takes either in. It
@@ -347,9 +382,10 @@ func (h *Host) remoteCommand(e store.Effect, what string, at api.Remote, create 
 				return label, false, err
 			}
 		}
-		err = send(c)
+		tried = &out
+		err = send(out)
 		if errors.As(err, &rej) {
-			refused = rej.Reason
+			refused, why = rej.Reason, label+" refused the message: "+rej.Reason
 			return label, false, nil
 		}
 		if _, answer := c.Body.(api.RequestRespond); answer && errors.Is(err, api.ErrNotAllowed) {
@@ -370,6 +406,12 @@ func (h *Host) remoteCommand(e store.Effect, what string, at api.Remote, create 
 		return nil, h.ctx.Err() == nil
 	case refused != "":
 		slog.Warn("runtime: a remote child's machine refused this machine's "+what, "machine", label, "thread", e.Thread, "reason", refused)
+		// The user's message shows here as cancelled, saying why, so its
+		// client knows it went nowhere.
+		s, sent := e.Body.(engine.RemoteSend)
+		if b, message := c.Body.(api.MessageDispatch); sent && message && !s.Message.IsZero() {
+			return engine.RemoteRefused{Message: s.Message, By: s.By, Send: b, Reason: why}, true
+		}
 		return nil, true
 	case lost != "":
 		if !errors.Is(last, api.ErrNotFound) {

@@ -551,6 +551,7 @@ func (a *app) pluginEffect(id string, e plugins.Effect) (any, error) {
 				return nil, err
 			}
 			a.select_(t)
+			a.cancelQueueEdit()
 			a.draft, a.code = args.Text, codeBlock{}
 			a.focusPane(0, -1)
 			return nil, nil

@@ -237,6 +237,8 @@ func (f *fake) Initialize(ctx context.Context, p acp.InitializeRequest) (acp.Ini
 		caps.SessionCapabilities.Resume = &acp.SessionResumeCapabilities{}
 	case "memory-load-only":
 		caps.LoadSession = true
+	case "images", "steer-images":
+		caps.PromptCapabilities.Image = true
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion:   acp.ProtocolVersionNumber,
@@ -591,7 +593,7 @@ func (f *fake) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRespo
 		f.send(ctx, sid, acp.UpdateAgentMessageText("Read both."))
 	case "question", "question-multi", "question-two":
 		return f.question(ctx, sid)
-	case "steer", "steer-compact", "steer-compact-failed", "steer-compact-replies":
+	case "steer", "steer-compact", "steer-compact-failed", "steer-compact-replies", "steer-images":
 		return f.steer(ctx, sid, p)
 	case "crash-mid-turn":
 		f.send(ctx, sid, acp.UpdateAgentMessageText("Starting"))

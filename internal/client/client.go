@@ -110,6 +110,12 @@ type Manager struct {
 	embedded    *daemon.Daemon
 	clientID    string
 	closedCache []cacheKey
+	// images are the images read from the engines and kept by the GUI;
+	// fetching, the reads in flight, each with what waits on it; missing,
+	// when each engine said it doesn't have an image.
+	images   *imageCache
+	fetching map[fetchKey][]func([]byte, string, error)
+	missing  map[fetchKey]time.Time
 }
 
 type cacheKey struct {
@@ -250,6 +256,8 @@ type Env struct {
 	slots   chan struct{}      // a command's while it waits on the engine; submitsAtOnce of them
 	server  Server             // a remote's entry in gui.json
 	skills  *skillSync         // the syncs of this machine's skills to a remote's engine
+	// imageSlots are an image read's while it waits on the engine.
+	imageSlots chan struct{}
 	// SkillsChanged counts the syncs of this machine's skills e's engine
 	// took: what it said of a thread's skills before the last is stale.
 	SkillsChanged uint64
@@ -264,7 +272,18 @@ func (e *Env) Log() api.ID { return e.log }
 type session struct {
 	ctx context.Context
 	ep  api.Endpoint
+	// images is that the engine said it takes a message's images.
+	images bool
 }
+
+func newSession(ctx context.Context, ep api.Endpoint, info api.Environment) *session {
+	return &session{ctx: ctx, ep: ep, images: info.Images}
+}
+
+// TakesImages is whether e's engine, as connected now, gives the agents a
+// message's images: an engine from before them says nothing of them, and
+// would drop them unseen.
+func (e *Env) TakesImages() bool { return e.session != nil && e.session.images }
 
 type Thread struct {
 	View       api.Thread
@@ -382,12 +401,11 @@ func (m *Manager) link(ctx context.Context, e *Env, r route) {
 // serve reads e's shell until it fails, posting what it reads under ctx.
 // online runs once the snapshot arrives.
 func (m *Manager) serve(ctx context.Context, e *Env, ep api.Endpoint, online func()) error {
-	s := &session{ep: ep}
-	var cancel context.CancelFunc
-	s.ctx, cancel = context.WithCancel(ctx)
+	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	dial, undial := context.WithTimeout(s.ctx, connectTimeout)
+	dial, undial := context.WithTimeout(sctx, connectTimeout)
 	info, err := ep.Info(dial)
+	s := newSession(sctx, ep, info)
 	if err == nil && info.Protocol != api.Protocol {
 		err = &api.ProtocolError{Theirs: info.Protocol}
 	}

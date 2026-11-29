@@ -424,9 +424,10 @@ func (f *fake) take(m message, raw []byte) {
 		f.reply(m.ID, map[string]any{})
 	case "turn/start":
 		var p struct {
-			Input []struct{ Text string } `json:"input"`
+			Input []input `json:"input"`
 		}
 		json.Unmarshal(m.Params, &p)
+		f.images(p.Input)
 		f.record("skills", f.skills())
 		f.mu.Lock()
 		f.turns++
@@ -467,9 +468,10 @@ func (f *fake) take(m message, raw []byte) {
 		stop <- struct{}{}
 	case "turn/steer":
 		var p struct {
-			Input []struct{ Text string } `json:"input"`
+			Input []input `json:"input"`
 		}
 		json.Unmarshal(m.Params, &p)
+		f.images(p.Input)
 		f.mu.Lock()
 		active, turn := f.active, f.turn
 		f.mu.Unlock()
@@ -481,6 +483,23 @@ func (f *fake) take(m message, raw []byte) {
 		f.steers <- p.Input[0].Text
 	default:
 		f.refuse(m.ID, -32601, "unsupported method "+m.Method)
+	}
+}
+
+// input is an item of a turn's input, as Codex's UserInput: text, or an
+// image by its url.
+type input struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
+// images records the url of each image in in, as "image", in order.
+func (f *fake) images(in []input) {
+	for _, it := range in {
+		if it.Type == "image" {
+			f.record("image", it.URL)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,9 +152,9 @@ func (g *Agent) noticeLocked(text string) {
 func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 	switch a := act.(type) {
 	case provider.Start:
-		return g.start(ctx, a.Text)
+		return g.start(ctx, a.Text, a.Images)
 	case provider.Steer:
-		return g.steer(ctx, a.Text)
+		return g.steer(ctx, a.Text, a.Images)
 	case provider.Interrupt:
 		return g.interrupt(ctx)
 	case provider.Respond:
@@ -162,14 +163,24 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 	return provider.ErrUnsupported
 }
 
-func input(text string) []map[string]any {
-	return []map[string]any{{"type": "text", "text": text}}
+// input is a message as Codex's UserInput: its text, then each image as
+// a data url of its base64, in order. A message of images alone has no
+// text.
+func input(text string, images []provider.Image) []map[string]any {
+	var in []map[string]any
+	if text != "" || len(images) == 0 {
+		in = append(in, map[string]any{"type": "text", "text": text})
+	}
+	for _, im := range images {
+		in = append(in, map[string]any{"type": "image", "url": "data:" + im.Type + ";base64," + base64.StdEncoding.EncodeToString(im.Data)})
+	}
+	return in
 }
 
 // start sends the turn. Codex answers turn/start at once, and the turn's
 // end arrives as turn/completed. Each setting is sent on every turn, as
 // Codex keeps the last one a turn set.
-func (g *Agent) start(ctx context.Context, text string) error {
+func (g *Agent) start(ctx context.Context, text string, images []provider.Image) error {
 	g.mu.Lock()
 	if g.started {
 		g.mu.Unlock()
@@ -180,7 +191,7 @@ func (g *Agent) start(ctx context.Context, text string) error {
 	g.mu.Unlock()
 	params := map[string]any{
 		"threadId":          g.p.threadID(),
-		"input":             input(text),
+		"input":             input(text, images),
 		"approvalPolicy":    levels[g.spec.Access].approval,
 		"approvalsReviewer": g.p.reviewer,
 		"sandboxPolicy":     levels[g.spec.Access].policy,
@@ -290,8 +301,8 @@ func (g *Agent) endLocked(end provider.TurnEnded) {
 	close(g.done)
 }
 
-// steer adds text to the turn under way.
-func (g *Agent) steer(ctx context.Context, text string) error {
+// steer adds a message to the turn under way.
+func (g *Agent) steer(ctx context.Context, text string, images []provider.Image) error {
 	select {
 	case <-g.announced:
 	case <-g.done:
@@ -305,7 +316,7 @@ func (g *Agent) steer(ctx context.Context, text string) error {
 	if ended {
 		return errors.New("The turn ended before Codex took the message.")
 	}
-	err := g.p.conn.call(ctx, "turn/steer", map[string]any{"threadId": g.p.threadID(), "expectedTurnId": turn, "input": input(text)}, nil)
+	err := g.p.conn.call(ctx, "turn/steer", map[string]any{"threadId": g.p.threadID(), "expectedTurnId": turn, "input": input(text, images)}, nil)
 	var re *rpcError
 	if errors.As(err, &re) {
 		return fmt.Errorf("Codex didn't take the message: %s", re.Message)

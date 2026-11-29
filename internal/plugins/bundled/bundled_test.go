@@ -78,10 +78,15 @@ func open(t *testing.T) *app {
 func (a *app) until(what string, ok func() bool) {
 	a.t.Helper()
 	deadline := time.After(30 * time.Second)
+	// A session goes idle after its last post, so a wait on Idle also
+	// looks again on a tick: no post may follow to wake it.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
 	for !ok() {
 		select {
 		case fn := <-a.q:
 			fn()
+		case <-tick.C:
 		case <-deadline:
 			a.t.Fatalf("timed out waiting for %s; told %q, failed %v", what, a.toasts, a.h.Failed("header-actions"))
 		}

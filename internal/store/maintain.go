@@ -1,6 +1,10 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 const defaultBatch = 2000
 
@@ -17,10 +21,12 @@ type MaintainResult struct {
 	WALBusy         int
 	WALLog          int
 	WALCheckpointed int
+	PrunedImages    int
 }
 
-// Maintain prunes completed outbox rows and runs a passive WAL checkpoint so
-// long-lived databases stay bounded. It keeps every command receipt: one
+// Maintain prunes completed outbox rows and the images nothing names, and
+// runs a passive WAL checkpoint so long-lived databases stay bounded, even
+// when the images can't be pruned. It keeps every command receipt: one
 // costs less than the events its command wrote, which stay, and a client
 // may retry under a receipt's ID at any time.
 func (s *Store) Maintain(ctx context.Context, opts MaintainOptions) (MaintainResult, error) {
@@ -40,10 +46,10 @@ func (s *Store) Maintain(ctx context.Context, opts MaintainOptions) (MaintainRes
 			break
 		}
 	}
-	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`).Scan(&res.WALBusy, &res.WALLog, &res.WALCheckpointed); err != nil {
-		return res, err
-	}
-	return res, nil
+	pruned, perr := s.PruneImages(ctx, time.Now())
+	res.PrunedImages = pruned
+	err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`).Scan(&res.WALBusy, &res.WALLog, &res.WALCheckpointed)
+	return res, errors.Join(perr, err)
 }
 
 // pruneEffects deletes up to batch done effects in one transaction.

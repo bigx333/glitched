@@ -246,7 +246,7 @@ func (d *decision) observe(o Observation) error {
 			return err
 		}
 		return d.drop("Can't make a worktree: " + o.Error)
-	case RemoteAttempted, RemoteBound, RemoteSeen, RemoteLost:
+	case RemoteAttempted, RemoteBound, RemoteSeen, RemoteLost, RemoteRefused:
 		return d.remote(o)
 	}
 	return nil
@@ -291,6 +291,19 @@ func (d *decision) remote(o Observation) error {
 		return d.emit(api.RemoteAttempted{Create: &o.Create})
 	case RemoteBound:
 		return d.emit(api.RemoteBound{Thread: o.Thread})
+	case RemoteRefused:
+		// The message shows here as one that went nowhere, and why: its
+		// client's row settles on it, as on a message the child took. It
+		// keeps its sender, so a parent's agent's refused send doesn't
+		// read as the user's taking the child over.
+		if _, ok := d.t.Message(o.Message); ok {
+			return nil
+		}
+		b := o.Send
+		if err := d.emit(api.MessageQueued{Message: o.Message, Text: b.Text, Mode: b.Mode, Pos: d.t.pos(false), By: o.By, Images: b.Images, Draft: b.Draft}); err != nil {
+			return err
+		}
+		return d.emit(api.MessageCancelled{Message: o.Message, Reason: o.Reason})
 	case RemoteLost:
 		if err := d.emit(api.RemoteLost{Reason: o.Reason}); err != nil {
 			return err

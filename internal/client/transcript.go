@@ -124,8 +124,12 @@ const (
 type UserEntry struct {
 	Message api.ID
 	// Seq is where the log queued it, as search's hits say.
-	Seq    uint64
-	Text   string
+	Seq  uint64
+	Text string
+	// Images are the message's, as refs: Manager.Image reads their bytes.
+	// Draft is the pieces its client made it from, nil when it sent none.
+	Images []api.Image
+	Draft  *api.Draft
 	State  MessageState
 	Reason string // why it was cancelled, when the engine said
 	// At is when it was sent.
@@ -370,7 +374,7 @@ func (t *Transcript) apply(e api.Event) {
 		if b.Held {
 			state = Held
 		}
-		t.enqueue(&UserEntry{Message: b.Message, Seq: e.Cursor.Seq, Text: b.Text, State: state, At: e.At, pos: b.Pos})
+		t.enqueue(&UserEntry{Message: b.Message, Seq: e.Cursor.Seq, Text: b.Text, Images: b.Images, Draft: b.Draft, State: state, At: e.At, pos: b.Pos})
 	case api.MessageClaimed:
 		if i := t.waiting(b.Message); i >= 0 {
 			t.Queue[i].State, t.Queue[i].run = Claimed, b.Run
@@ -431,7 +435,7 @@ func (t *Transcript) apply(e api.Event) {
 		}
 	case api.MessageEdited:
 		if i := t.waiting(b.Message); i >= 0 {
-			t.Queue[i].Text = b.Text
+			t.Queue[i].Text, t.Queue[i].Images, t.Queue[i].Draft = b.Text, b.Images, b.Draft
 		}
 	case api.MessageMoved:
 		if i := t.waiting(b.Message); i >= 0 {

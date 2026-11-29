@@ -50,10 +50,25 @@ func (s *Store) submit(ctx context.Context, c api.Command, body api.Intent, chec
 	if err != nil {
 		return api.Receipt{}, &api.RejectedError{Reason: err.Error()}
 	}
+	// The hash is of the command as sent, an image's bytes too: a retry
+	// sends the same bytes, and one with a ref where the first had bytes
+	// conflicts, though the engine holds them.
 	hash := sha256.Sum256(wire)
-	c.Body = body
+	hashes := imageHashes(body)
+	s.fly(hashes)
+	defer s.land(hashes)
+	if keepHook != nil {
+		keepHook()
+	}
+	if c.Body, err = s.keepImages(body); err != nil {
+		return api.Receipt{}, err
+	}
 	top := step{c.Target, func(q querier, t engine.Thread) ([]engine.Event, []engine.Effect, error) {
 		c := c
+		var err error
+		if c.Body, err = s.heldImages(c.Body); err != nil {
+			return nil, nil, err
+		}
 		if check != nil {
 			if err := check(t); err != nil {
 				return nil, nil, err
@@ -807,8 +822,17 @@ func scanRunRow(rows *sql.Rows) (api.ID, engine.Run, bool, error) {
 func scanMessageRow(rows *sql.Rows) (api.ID, engine.Message, error) {
 	var thread api.ID
 	var m engine.Message
-	err := rows.Scan(idScan{&thread}, idScan{&m.ID}, &m.Text, &m.Mode, &m.Pos, &m.State, idScan{&m.Run})
-	return thread, m, err
+	var images string
+	if err := rows.Scan(idScan{&thread}, idScan{&m.ID}, &m.Text, &m.Mode, &m.Pos, &m.State, idScan{&m.Run}, &images); err != nil {
+		return thread, m, err
+	}
+	if err := json.Unmarshal([]byte(images), &m.Images); err != nil {
+		return thread, m, err
+	}
+	if len(m.Images) == 0 {
+		m.Images = nil
+	}
+	return thread, m, nil
 }
 
 func scanRequestRow(rows *sql.Rows) (api.ID, engine.Request, error) {
@@ -866,7 +890,7 @@ func (s *Store) liveViews(ctx context.Context, q querier) ([]api.Thread, error) 
 		return nil, err
 	}
 
-	if err := queryEach(ctx, q, `SELECT m.thread, m.id, '', m.mode, m.pos, m.state, m.run
+	if err := queryEach(ctx, q, `SELECT m.thread, m.id, '', m.mode, m.pos, m.state, m.run, '[]'
 		FROM messages m JOIN threads t ON t.id = m.thread WHERE t.deleted = 0 ORDER BY m.thread, m.ord`, func(rows *sql.Rows) error {
 		thread, m, err := scanMessageRow(rows)
 		if err != nil {
@@ -924,7 +948,7 @@ func loadThread(ctx context.Context, q querier, id api.ID) (engine.Thread, error
 	if err != nil {
 		return t, err
 	}
-	err = each(ctx, q, `SELECT thread, id, text, mode, pos, state, run FROM messages WHERE thread = ? ORDER BY ord`, id, func(rows *sql.Rows) error {
+	err = each(ctx, q, `SELECT thread, id, text, mode, pos, state, run, images FROM messages WHERE thread = ? ORDER BY ord`, id, func(rows *sql.Rows) error {
 		_, m, err := scanMessageRow(rows)
 		if err != nil {
 			return err
@@ -1075,12 +1099,18 @@ func writeThread(ctx context.Context, tx *sql.Tx, old, t engine.Thread) error {
 		}
 	}
 	for i, m := range t.Queue {
-		if i < len(old.Queue) && old.Queue[i] == m {
+		if i < len(old.Queue) && old.Queue[i].Equal(m) {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (thread, ord, id, text, mode, pos, state, run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (thread, ord) DO UPDATE SET text = excluded.text, mode = excluded.mode, pos = excluded.pos, state = excluded.state, run = excluded.run`,
-			t.ID[:], i, m.ID[:], m.Text, m.Mode, m.Pos, m.State, nullID(m.Run)); err != nil {
+		images := []byte("[]")
+		if m.Images != nil {
+			if images, err = json.Marshal(m.Images); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (thread, ord, id, text, mode, pos, state, run, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (thread, ord) DO UPDATE SET text = excluded.text, mode = excluded.mode, pos = excluded.pos, state = excluded.state, run = excluded.run, images = excluded.images`,
+			t.ID[:], i, m.ID[:], m.Text, m.Mode, m.Pos, m.State, nullID(m.Run), string(images)); err != nil {
 			return fmt.Errorf("store: message %s: %w", m.ID, err)
 		}
 	}

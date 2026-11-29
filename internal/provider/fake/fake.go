@@ -73,6 +73,7 @@ type Adapter struct {
 	mu     sync.Mutex
 	agents map[api.ID]*Agent
 	starts int
+	took   []provider.Action // each Start and Steer an agent took, in order
 	engine api.Endpoint
 	spawns map[string][]Child
 	made   map[api.ID]error // each kid's create, by its thread, once answered
@@ -153,6 +154,20 @@ func (a *Adapter) Starts() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.starts
+}
+
+// Took is each Start and Steer the adapter's agents took, in order, as
+// they got them: a test reads the images a turn sent.
+func (a *Adapter) Took() []provider.Action {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.took)
+}
+
+func (a *Adapter) take(act provider.Action) {
+	a.mu.Lock()
+	a.took = append(a.took, act)
+	a.mu.Unlock()
 }
 
 func (a *Adapter) Describe(context.Context) (provider.Info, error) {
@@ -255,6 +270,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 			return errors.New("fake: already started")
 		}
 		g.a.countStart()
+		g.a.take(act)
 		g.phase, g.script, g.tokens = running, slices.Clone(g.a.script), g.a.Tokens
 		g.out = append(g.out, g.a.confirms(g.spec)...)
 		g.a.mu.Lock()
@@ -269,6 +285,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 		if g.phase != running {
 			return errors.New("fake: nothing to steer")
 		}
+		g.a.take(act)
 		g.out = append(g.out, provider.TextDelta{Text: "steered: " + act.Text})
 	case provider.Interrupt:
 		if g.phase != running {

@@ -157,6 +157,10 @@ type MessageQueued struct {
 	Replaces ID   `json:"replaces,omitzero"`
 	Auto     bool `json:"auto,omitempty"`
 	Sweep    bool `json:"sweep,omitempty"`
+	// Images are the message's, as refs; Draft, the pieces its client
+	// made it from.
+	Images []Image `json:"images,omitempty"`
+	Draft  *Draft  `json:"draft,omitzero"`
 }
 
 // MessageClaimed binds a message to a live run it will be steered into.
@@ -190,10 +194,14 @@ type MessageReleased struct {
 	Message ID `json:"message"`
 }
 
-// MessageEdited gives a message that waits its turn the user's new words.
+// MessageEdited gives a message that waits its turn the user's new words
+// and the images it has now, every one, as refs. Draft is the edit's: nil
+// from a client that sends none.
 type MessageEdited struct {
-	Message ID     `json:"message"`
-	Text    string `json:"text"`
+	Message ID      `json:"message"`
+	Text    string  `json:"text"`
+	Images  []Image `json:"images,omitempty"`
+	Draft   *Draft  `json:"draft,omitzero"`
 }
 
 // MessageMoved gives a message that waits its turn a new Pos, as the user

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -547,7 +548,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 			return errors.New("claude: the run already started")
 		}
 		g.started = true
-		return g.userLocked(ctx, a.Text, api.ID{}, false)
+		return g.userLocked(ctx, a.Text, a.Images, api.ID{}, false)
 	case provider.Steer:
 		switch {
 		case !g.started:
@@ -555,7 +556,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 		case g.ended || g.interrupted:
 			return errors.New("claude: the turn is over")
 		}
-		return g.userLocked(ctx, a.Text, a.Message, true)
+		return g.userLocked(ctx, a.Text, a.Images, a.Message, true)
 	case provider.Interrupt:
 		if g.interrupted || g.ended {
 			return nil
@@ -592,7 +593,7 @@ func (g *Agent) Do(ctx context.Context, act provider.Action) error {
 // userLocked sends a user message, as msg's uuid where it carries one.
 // Claude Code takes one sent mid-turn at its next model call, and lists
 // each message a result finishes by uuid.
-func (g *Agent) userLocked(ctx context.Context, text string, msg api.ID, steer bool) error {
+func (g *Agent) userLocked(ctx context.Context, text string, images []provider.Image, msg api.ID, steer bool) error {
 	if msg.IsZero() {
 		msg = api.NewID()
 	}
@@ -606,7 +607,7 @@ func (g *Agent) userLocked(ctx context.Context, text string, msg api.ID, steer b
 		g.smu.Unlock()
 	}
 	err := g.p.send(ctx, map[string]any{"type": "user", "uuid": id, "session_id": "", "parent_tool_use_id": nil,
-		"message": map[string]string{"role": "user", "content": text}})
+		"message": map[string]any{"role": "user", "content": content(text, images)}})
 	switch {
 	case err != nil:
 		delete(g.outstanding, id)
@@ -668,6 +669,24 @@ func (g *Agent) untakenLocked() []api.ID {
 	}
 	slices.SortFunc(untaken, func(a, b api.ID) int { return bytes.Compare(a[:], b[:]) })
 	return untaken
+}
+
+// content is a user message's content: its text alone, as a string, or
+// with images, a base64 image block for each, in order, then the text
+// where there is any, as the Messages API would have them.
+func content(text string, images []provider.Image) any {
+	if len(images) == 0 {
+		return text
+	}
+	blocks := make([]map[string]any, 0, len(images)+1)
+	for _, im := range images {
+		blocks = append(blocks, map[string]any{"type": "image",
+			"source": map[string]any{"type": "base64", "media_type": im.Type, "data": base64.StdEncoding.EncodeToString(im.Data)}})
+	}
+	if text == "" {
+		return blocks
+	}
+	return append(blocks, map[string]any{"type": "text", "text": text})
 }
 
 // over reads a result into the turn's messages, and reports whether it

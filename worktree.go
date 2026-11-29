@@ -59,6 +59,7 @@ var repoOf = func(dir string) repo {
 // newDraft makes d the draft, with the worktree choice Settings › General
 // makes and every folder's branches read anew.
 func (a *app) newDraft(d draft) {
+	a.endEditOnItsOwn()
 	a.fresh, a.worktree, a.repos = d, worktreeChoice{}, nil
 }
 

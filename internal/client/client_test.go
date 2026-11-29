@@ -482,7 +482,8 @@ func finishTurn(t *testing.T, m *Manager, g *gui, env *Env) api.ID {
 	}
 	m.OpenThread(env, id)
 	msg := m.Send(env, id, "hello", api.AfterActive)
-	if p := th.Pending[1]; p.Command != msg || p.Body != (api.MessageDispatch{Text: "hello", Mode: api.AfterActive}) {
+	p := th.Pending[1]
+	if b, _ := p.Body.(api.MessageDispatch); p.Command != msg || b.Text != "hello" || b.Mode != api.AfterActive || b.Images != nil {
 		t.Fatalf("right after Send the pending row is %+v, want the message", p)
 	}
 
@@ -652,7 +653,7 @@ func TestTheQueueIsManagedFromTheClient(t *testing.T) {
 	}
 	g.until(t, "the three queued", func() bool { return slices.Equal(queue(Queued), []string{"a", "b", "c"}) }, shown)
 
-	m.EditQueued(env, id, a, "a, shorter")
+	m.EditQueued(env, id, a, "a, shorter", nil, nil)
 	m.MoveQueued(env, id, c, a)
 	m.CancelQueued(env, id, b)
 	g.until(t, "the edit, the move and the cancel", func() bool {
@@ -663,7 +664,7 @@ func TestTheQueueIsManagedFromTheClient(t *testing.T) {
 		return slices.Equal(queue(Queued), []string{"a, shorter"}) && slices.Equal(queue(Claimed), []string{"c"}) && len(env.Threads[id].Pending) == 0
 	}, shown)
 
-	m.EditQueued(env, id, b, "back again")
+	m.EditQueued(env, id, b, "back again", nil, nil)
 	g.until(t, "the edit refused", func() bool { p := env.Threads[id].Pending; return len(p) == 1 && p[0].Err != nil }, shown)
 	if p := env.Threads[id].Pending[0]; !errors.As(p.Err, new(*api.RejectedError)) || !p.Terminal() {
 		t.Fatalf("an edit of a cancelled message failed with %v (terminal %v), want a rejection with nothing to retry", p.Err, p.Terminal())

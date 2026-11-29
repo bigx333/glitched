@@ -186,6 +186,9 @@ func (d *decision) placeholder(id api.ID, b api.Intent) error {
 		case b.Auto || !b.Replaces.IsZero() || b.Mode != api.AfterActive && b.Mode != api.SteerActive && b.Mode != api.StartNow:
 			return rejected("a child on another machine takes a message after its run, or into it")
 		}
+		if err := checkSend(b.Text, b.Images, b.Draft); err != nil {
+			return err
+		}
 		if b.Mode == api.StartNow {
 			b.Mode = api.AfterActive
 		}
@@ -194,7 +197,7 @@ func (d *decision) placeholder(id api.ID, b api.Intent) error {
 				return err
 			}
 		}
-		d.effects = append(d.effects, RemoteSend{Engine: r.Engine, Link: r.Link, Settles: d.t.Remote.Settles, Command: d.there(id, "send", api.MessageDispatch{Text: b.Text, Mode: b.Mode, Fence: d.t.Remote.Settles})})
+		d.effects = append(d.effects, RemoteSend{Engine: r.Engine, Link: r.Link, Settles: d.t.Remote.Settles, Message: id, By: d.by, Command: d.there(id, "send", api.MessageDispatch{Text: b.Text, Mode: b.Mode, Fence: d.t.Remote.Settles, Images: b.Images, Draft: b.Draft})})
 		return nil
 	case api.RequestRespond:
 		switch {

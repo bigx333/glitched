@@ -105,7 +105,7 @@ type proc struct {
 
 // caps is what the agent said it can do, as the adapter reads it.
 type caps struct {
-	close, resume, load bool
+	close, resume, load, image bool
 }
 
 var (
@@ -207,6 +207,7 @@ func launch(startCtx context.Context, profile Profile, prog provider.Program, di
 	p.caps.close = r.AgentCapabilities.SessionCapabilities.Close != nil
 	p.caps.resume = r.AgentCapabilities.SessionCapabilities.Resume != nil
 	p.caps.load = r.AgentCapabilities.LoadSession
+	p.caps.image = r.AgentCapabilities.PromptCapabilities.Image
 	return p, nil
 }
 

@@ -235,7 +235,7 @@ func apply(t Thread, e Event) (Thread, error) {
 		if b.Held {
 			state = QueueHeld
 		}
-		t.Queue = append(slices.Clip(t.Queue), Message{ID: b.Message, Text: b.Text, Mode: b.Mode, Pos: b.Pos, State: state})
+		t.Queue = append(slices.Clip(t.Queue), Message{ID: b.Message, Text: b.Text, Mode: b.Mode, Pos: b.Pos, State: state, Images: b.Images})
 	case api.MessageClaimed:
 		if r := t.Live(); r == nil || r.ID != b.Run || !steerable[r.State] {
 			return t, &TransitionError{"message", "unclaimed", "claimed by a run that cannot be steered"}
@@ -271,7 +271,7 @@ func apply(t Thread, e Event) (Thread, error) {
 		var i int
 		if i, err = t.waitingAt(b.Message, "edited"); err == nil {
 			t.Queue = slices.Clone(t.Queue)
-			t.Queue[i].Text = b.Text
+			t.Queue[i].Text, t.Queue[i].Images = b.Text, b.Images
 		}
 	case api.MessageMoved:
 		var i int

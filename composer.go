@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"time"
@@ -89,9 +91,10 @@ func (a *app) composerCompact(t thread) bool {
 }
 
 // drafting reports whether the composer holds anything: a draft, a code
-// block, empty or not, or attachments.
+// block, empty or not, or attachments; or edits a queued message, which
+// it keeps open for, emptied or not.
 func (a *app) drafting() bool {
-	return strings.TrimSpace(a.draft) != "" || a.code.on || len(a.attachments) > 0
+	return strings.TrimSpace(a.draft) != "" || a.code.on || len(a.attachments) > 0 || a.queueEditing.on()
 }
 
 // compactWidth is the composer's width while compact.
@@ -151,7 +154,9 @@ func (a *app) composerHeight(c *ui.Context, t thread) float32 {
 
 // hasAbove is whether anything sits over t's composer card: the agents
 // strip, or the messages that wait their turn.
-func (a *app) hasAbove(t thread) bool { return len(a.shown(t)) > 0 || len(waiting(t)) > 0 }
+func (a *app) hasAbove(t thread) bool {
+	return len(a.shown(t)) > 0 || len(waiting(t)) > 0 || a.queueShowing(t)
+}
 
 // composer is the card the user writes in, over the end of the chat.
 //
@@ -346,7 +351,7 @@ func (a *app) composerInput(c *ui.Context, t thread, rs rows, fullW, frameW floa
 			// Compact, there's no Send to stop the agent with: ⌘⏎
 			// still does, as it does from the full composer, but not
 			// a spent chord's, whose key it takes all the same.
-			if t.View.Stoppable() && a.message(t) == "" && c.Shortcut(ui.Cmd, ui.KeyEnter) && !a.spent {
+			if t.View.Stoppable() && !a.composed(t) && c.Shortcut(ui.Cmd, ui.KeyEnter) && !a.spent {
 				a.backend.Interrupt(t.env, t.id())
 			}
 			return
@@ -386,8 +391,17 @@ func (a *app) composerInput(c *ui.Context, t thread, rs rows, fullW, frameW floa
 		}
 		full.Children(func() {
 			in := fadeIn(k, 0.25, 0.5)
+			editing := a.editing(t)
+			a.piecesH = 0
+			if editing {
+				bar := faded(ui.Column(c).Key("editing"), in)
+				a.piecesH += bar.Bounds().H
+				bar.Children(func() { editBar(c) })
+			}
 			if len(a.attachments) > 0 {
-				faded(ui.Column(c).Key("attachments").Padding(12, 12, 0), in).Children(func() {
+				chips := faded(ui.Column(c).Key("attachments").Padding(12, 12, 0), in)
+				a.piecesH += chips.Bounds().H
+				chips.Children(func() {
 					a.attachmentChips(c, a.attachments, t, func(i int) {
 						a.attachments = append(a.attachments[:i:i], a.attachments[i+1:]...)
 					})
@@ -402,6 +416,9 @@ func (a *app) composerInput(c *ui.Context, t thread, rs rows, fullW, frameW floa
 			case r != nil:
 				placeholder = "Reply to steer, or answer the approval above"
 			}
+			if editing {
+				placeholder = "Write the queued message"
+			}
 			// Unseen, the text area is one of its own, which never
 			// takes the focus: the one that shows is new as it shows,
 			// taking the focus from the line with the caret at the
@@ -412,6 +429,9 @@ func (a *app) composerInput(c *ui.Context, t thread, rs rows, fullW, frameW floa
 			if ahead {
 				key = "draft-ahead"
 			}
+			// Each edit of a queued message is a text area anew, its
+			// undo its own.
+			key = a.editKey(key)
 			a.typedFence()
 			a.draftAreas(c, t, key, placeholder, ahead, large, in)
 			in = fadeIn(k, 0.35, 0.5)
@@ -557,7 +577,11 @@ func (a *app) workspacesOn(e *client.Env) []*project {
 // never hides the only way to stop a run. Without keys, it takes no ⌘⏎:
 // laid out unseen, it's no more there to the keyboard than to the pointer.
 func (a *app) sendButton(c *ui.Context, t thread, keys bool) {
-	empty := a.message(t) == ""
+	if a.editing(t) {
+		a.saveButton(c, t, keys)
+		return
+	}
+	empty := !a.composed(t)
 	live := t.View.Stoppable()
 	working := live && empty
 	label := "Send"
@@ -589,6 +613,35 @@ func (a *app) sendButton(c *ui.Context, t thread, keys bool) {
 	}
 }
 
+// saveButton is Send while the composer edits a queued message of t: a
+// check that saves it, named Save, with nothing to save as Send is with
+// nothing to send. Without keys, it takes no ⌘⏎, as sendButton.
+func (a *app) saveButton(c *ui.Context, t thread, keys bool) {
+	off := !a.canSave(t)
+	save := a.tip(c, ui.ButtonBase(c.Key("send")).Label("Save"), "Save").Size(30, 30).Radius(15).Center().Shrink(0).
+		Cursor(ui.CursorPointer).Disabled(off)
+	bg := palette.text
+	if off {
+		bg = palette.faint.Alpha(0.5)
+	}
+	save.Background(save.AnimateColor("bg", bg, ui.Animation{Duration: 150 * time.Millisecond, Ease: ease})).TextColor(palette.bg)
+	pose := ui.Pose{}
+	if save.Pressed() {
+		pose.Scale = 0.97
+	}
+	save.AnimatePose(pose, press)
+	save.Children(func() { ui.Icon(c, icCheck).FontSize(16) })
+	// A ⌘⏎ that saved spends its chord, as one that sent the draft does:
+	// held on, it doesn't send the draft the edit gave back.
+	switch {
+	case save.Clicked():
+		a.saveQueueEdit()
+	case keys && c.Shortcut(ui.Cmd, ui.KeyEnter) && !a.spent:
+		a.saveQueueEdit()
+		a.spent = !a.editing(t)
+	}
+}
+
 // sendOrStop is what Send does, clicked or by ⌘⏎: it sends the draft, or
 // with none stops the agent at work. While the agent works, ⌘⏎ queues the
 // draft for after its turn where Send and Enter steer it, as T3 Code's
@@ -603,16 +656,18 @@ func (a *app) sendOrStop(t thread, clicked bool) {
 	if !clicked && a.spent {
 		return
 	}
-	m := a.message(t)
+	m, editing := a.composed(t), a.editing(t)
 	switch {
-	case a.queues(t) && m != "" && !clicked:
+	case editing:
+		a.saveQueueEdit()
+	case a.queues(t) && m && !clicked:
 		a.queue(t)
-	case !t.View.Stoppable() || m != "":
+	case !t.View.Stoppable() || m:
 		a.send(t)
 	case clicked || !a.code.on:
 		a.backend.Interrupt(t.env, t.id())
 	}
-	if !clicked && m != "" && a.message(t) == "" {
+	if !clicked && (editing && !a.editing(t) || !editing && m && !a.composed(t)) {
 		a.spent = true
 	}
 }
@@ -694,10 +749,11 @@ func (a *app) stopButton(c *ui.Context, t thread) ui.Element {
 // never takes away the way to stop a run, and one that fails gives way to
 // Glitched's Send.
 func (a *app) sendControl(c *ui.Context, t thread, keys bool) {
-	if a.message(t) == "" && continuable(t) {
+	editing := a.editing(t)
+	if !a.composed(t) && !editing && continuable(t) {
 		a.continueButton(c, t)
 	}
-	if a.message(t) == "" && limited(t) {
+	if !a.composed(t) && !editing && limited(t) {
 		a.limitControl(c, t, time.Now())
 	}
 	// The plugin's gives up its room first: however wide it draws, Stop
@@ -706,9 +762,9 @@ func (a *app) sendControl(c *ui.Context, t thread, keys bool) {
 		return ui.Row(c).Key("send-plugin").AlignItems(ui.Center).Shrink(1).MinWidth(0).ClipX()
 	}
 	ctx := func(r plugins.ThreadRecord) any {
-		return composerSend{Thread: r, Draft: a.message(t) != "", Working: t.View.Stoppable()}
+		return composerSend{Thread: r, Draft: a.composed(t), Working: t.View.Stoppable(), Editing: editing}
 	}
-	if t.View.Resumable {
+	if t.View.Resumable && !editing {
 		a.resumeButton(c, t)
 	}
 	// The native circular Send is itself Stop with nothing to send, as it
@@ -717,10 +773,12 @@ func (a *app) sendControl(c *ui.Context, t thread, keys bool) {
 	// draft, Stop always stands beside what Send does. Decided inside
 	// pluginComponent right before the copy draws so this frame uses its
 	// own winner with no stale frame lookup or one-frame flicker.
+	// Editing a queued message, Send saves it: there's nothing to queue,
+	// and no Stop, as with a draft, beside it.
 	before := func(by copyDrawn) {
 		nativeStop := by.plugin == "" || by.builtin
-		if t.View.Stoppable() && (a.message(t) != "" || !nativeStop) {
-			if a.message(t) != "" && activeTurn(t.View) {
+		if t.View.Stoppable() && !editing && (a.composed(t) || !nativeStop) {
+			if a.composed(t) && activeTurn(t.View) {
 				a.queueButton(c, t)
 			}
 			a.stopButton(c, t).Shrink(0)
@@ -745,6 +803,9 @@ type composerSend struct {
 	// Working is whether the agent runs a turn, which Send stops when
 	// there's nothing to send.
 	Working bool `json:"working"`
+	// Editing is whether the composer edits a queued message, which Send
+	// (composer.submit) saves.
+	Editing bool `json:"editing,omitempty"`
 }
 
 // composerKey keys the composer's components by its thread's id, or the
@@ -768,7 +829,7 @@ func (a *app) submitEffect(args json.RawMessage) (any, error) {
 	if a.router.Path() != "/" || ref.Thread != t.id().String() && !(ref.Thread == "" && t.id().IsZero()) {
 		return nil, fmt.Errorf("the composer of %q isn't open", ref.Thread)
 	}
-	if a.message(t) == "" {
+	if !a.composed(t) {
 		return nil, errors.New("the composer holds nothing to send")
 	}
 	a.send(t)
@@ -787,6 +848,10 @@ func (a *app) submitEffect(args json.RawMessage) (any, error) {
 func (a *app) draftKey(t thread) func(ui.TextKey) bool {
 	return func(k ui.TextKey) bool {
 		if a.suggestKey(k) {
+			return true
+		}
+		if k.Key == ui.KeyEscape && k.Mods == 0 && a.editing(t) {
+			a.cancelQueueEdit()
 			return true
 		}
 		if own, take := a.codeKey(k); own {
@@ -822,12 +887,23 @@ func (a *app) send(t thread) { a.sendDraft(t, api.SteerActive) }
 func (a *app) queue(t thread) { a.sendDraft(t, api.AfterActive) }
 
 func (a *app) sendDraft(t thread, mode api.DispatchMode) {
-	about := a.said(t)
-	if ct := codeTitle(about); a.code.on && ct != "" {
-		about = ct
-	}
-	if !a.sendAs(t, a.message(t), about, mode) {
+	// Editing one of t's queued messages, every way of sending saves it;
+	// sending to another thread ends the edit first.
+	if a.editing(t) {
+		a.saveQueueEdit()
 		return
+	}
+	a.leaveEdit(t)
+	o := a.outgoing(t, mode)
+	// One with images being made ready waits for them, as it was made:
+	// the composer is free at once for the next, on any thread. One after
+	// it to its thread waits for it, to go in the order sent.
+	waits := o.preparing() || !t.id().IsZero() && slices.ContainsFunc(a.waiting, func(w *outgoingSend) bool { return w.t.id() == t.id() })
+	if !waits && !a.sendOut(o, true) {
+		return
+	}
+	if waits {
+		a.waiting = append(a.waiting, o)
 	}
 	if a.code.on {
 		// Sent from a piece of the draft, which goes with it, the focus
@@ -835,19 +911,153 @@ func (a *app) sendDraft(t thread, mode api.DispatchMode) {
 		a.focusPane(0, 0)
 	}
 	a.draft, a.code = "", codeBlock{}
-	a.attachments = slices.DeleteFunc(a.attachments, func(at attachment) bool { return at.held(t) == "" })
+	why := holds(a.attachments, t, o.text)
+	var kept []attachment
+	for i, at := range a.attachments {
+		if why[i] != "" {
+			kept = append(kept, at)
+		}
+	}
+	a.attachments = kept
+}
+
+// outgoingSend is a message of the composer's, as it was when sent: to t,
+// in mode, saying text, titled from about, made of words, or code pieces,
+// and the chips that go with it, atts, images being made ready among
+// them.
+type outgoingSend struct {
+	t           thread
+	mode        api.DispatchMode
+	text, about string
+	words       string
+	code        []api.DraftPiece
+	atts        []attachment
+}
+
+func (o *outgoingSend) preparing() bool {
+	return slices.ContainsFunc(o.atts, func(at attachment) bool { return at.preparing })
+}
+
+// outgoing is the composer's message to t, in mode, as it is now.
+func (a *app) outgoing(t thread, mode api.DispatchMode) *outgoingSend {
+	o := &outgoingSend{t: t, mode: mode, text: a.message(t), about: a.said(t), words: strings.TrimSpace(a.draft)}
+	if ct := codeTitle(o.about); a.code.on && ct != "" {
+		o.about = ct
+	}
+	if a.code.on {
+		o.words = ""
+		for _, s := range a.code.segs {
+			o.code = append(o.code, api.DraftPiece{Code: s.code, Tag: s.tag, Text: s.text})
+		}
+	}
+	why := holds(a.attachments, t, o.text)
+	for i, at := range a.attachments {
+		if why[i] == "" {
+			o.atts = append(o.atts, at)
+		}
+	}
+	return o
+}
+
+// sendOut sends o, showing its thread when shown, and reports whether it
+// went.
+func (a *app) sendOut(o *outgoingSend, shown bool) bool {
+	why := holds(o.atts, o.t, o.text)
+	images := imagesOf(o.atts, why)
+	if !a.sendAs(o.t, o.text, o.about, o.mode, piecesOf(o.words, o.code, o.atts, why), images, shown) {
+		return false
+	}
+	// Its chips, as they come back, show the images pasted here without
+	// asking the engine.
+	for _, im := range images {
+		a.backend.Keep(im.Hash, im.Data)
+	}
+	return true
+}
+
+// sendWaiting sends each message that waited for its images once they're
+// ready, after those before it to its thread. An image that came out
+// unable to go, or as a file, isn't in it: it comes back to the composer,
+// held there, or to go as a file next. One to a thread gone meanwhile
+// goes nowhere, nor does it come back.
+func (a *app) sendWaiting() {
+	waiting := a.waiting[:0:0]
+	blocked := map[api.ID]bool{}
+	for _, o := range a.waiting {
+		id := o.t.id()
+		switch {
+		case !id.IsZero() && (o.t.env.Threads[id] == nil || !slices.Contains(a.backend.Envs(), o.t.env)):
+			continue // its thread is gone
+		case o.preparing() || !id.IsZero() && blocked[id]:
+			waiting = append(waiting, o)
+			blocked[id] = !id.IsZero()
+			continue
+		}
+		why := holds(o.atts, o.t, o.text)
+		var goes []attachment
+		for i, at := range o.atts {
+			// Made ready (prep), an image that can't go, or came out a
+			// file, whose path the text doesn't have.
+			if at.img != nil && why[i] != "" || at.img == nil && at.prep != 0 {
+				a.attachments = append(a.attachments, at)
+				continue
+			}
+			goes = append(goes, at)
+		}
+		o.atts = goes
+		// Shown, as the user stayed on its draft: a thread made of it is
+		// shown, as any sent there.
+		cur := a.current()
+		shown := id.IsZero() && a.selected.IsZero() && cur.env == o.t.env && cur.View.Workspace == o.t.View.Workspace
+		if !a.sendOut(o, shown) && a.draft == "" && !a.code.on && !a.queueEditing.on() {
+			a.unsend(o)
+		}
+	}
+	a.waiting = waiting
+}
+
+// unsend puts o, which didn't go, back in the composer as it was sent:
+// its words or code blocks, and its chips before those there now.
+func (a *app) unsend(o *outgoingSend) {
+	a.draft = o.words
+	if len(o.code) > 0 {
+		a.draft = ""
+		a.code.on = true
+		for _, p := range o.code {
+			a.code.segs = append(a.code.segs, a.newSeg(p.Code, p.Tag, p.Text))
+		}
+	}
+	a.attachments = withChips(o.atts, a.attachments)
+}
+
+// fill puts the image ready, made ready for its chip, in it, in the
+// composer or in a message waiting for it, unless the chip was removed.
+func (a *app) fill(ready attachment) {
+	if at := a.chipByPrep(ready.prep); at != nil && at.preparing {
+		*at = ready
+		return
+	}
+	for _, o := range a.waiting {
+		if i := slices.IndexFunc(o.atts, func(at attachment) bool { return at.preparing && at.prep == ready.prep }); i >= 0 {
+			o.atts[i] = ready
+			return
+		}
+	}
 }
 
 // sendText sends text in the thread, creating it first when it's the draft,
 // titled from about, or text without it, and reports whether it went.
 func (a *app) sendText(t thread, text, about string) bool {
-	return a.sendAs(t, text, about, api.SteerActive)
+	return a.sendAs(t, text, about, api.SteerActive, nil, nil, true)
 }
 
-// sendAs is sendText in mode: a steer reaches a working agent now, an
-// AfterActive waits for its turn to end.
-func (a *app) sendAs(t thread, text, about string, mode api.DispatchMode) bool {
-	if text == "" || t.env == nil {
+// sendAs is sendText in mode, with the composer's pieces text was made of
+// and its images, which may go without text: a steer reaches a working
+// agent now, an AfterActive waits for its turn to end. A thread it makes
+// is shown when shown, as for one sent from its draft as shown now, not
+// one that waited for its images while the user went on elsewhere.
+func (a *app) sendAs(t thread, text, about string, mode api.DispatchMode, draft *api.Draft, images []api.Image, shown bool) bool {
+	if text == "" && len(images) == 0 || t.env == nil {
 		return false
 	}
 	id := t.id()
@@ -869,12 +1079,14 @@ func (a *app) sendAs(t thread, text, about string, mode api.DispatchMode) bool {
 			a.guessed[id] = choice{Model: a.model, Effort: a.effort}
 		}
 		a.rememberProject(t.env, a.threadKey(t).workspace)
-		a.worktree, a.repos = worktreeChoice{}, nil
-		if hero(t) {
-			a.sentFromHero(id)
+		if shown {
+			a.worktree, a.repos = worktreeChoice{}, nil
+			if hero(t) {
+				a.sentFromHero(id)
+			}
+			a.selected = id
+			a.follow()
 		}
-		a.selected = id
-		a.follow()
 	} else {
 		// Either may be what the engine ends with: the view's, if what
 		// was chosen here fails, or what was chosen, which the view
@@ -895,9 +1107,9 @@ func (a *app) sendAs(t thread, text, about string, mode api.DispatchMode) bool {
 	// One to a run left uncertain replaces it.
 	var cmd api.ID
 	if continuable(t) {
-		cmd = a.backend.Replace(t.env, id, text)
+		cmd = a.backend.Replace(t.env, id, text, draft, images)
 	} else {
-		cmd = a.backend.Send(t.env, id, text, mode)
+		cmd = a.backend.SendWith(t.env, id, text, mode, draft, images)
 	}
 	if cmd.IsZero() {
 		return false
@@ -931,13 +1143,117 @@ func (a *app) takeBack(c *ui.Context, t thread) {
 		}
 		delete(a.steers, cmd)
 		var rej *api.RejectedError
-		if !errors.As(p.Err, &rej) || s.env != t.env || s.thread != t.id() || a.message(t) != "" || a.code.on {
+		if !errors.As(p.Err, &rej) || s.env != t.env || s.thread != t.id() || a.composed(t) || a.code.on || a.queueEditing.on() {
 			continue // landed, or kept in the timeline
 		}
 		a.backend.Dismiss(s.env, s.thread, cmd)
-		a.draft, a.code = p.Body.(api.MessageDispatch).Text, codeBlock{}
+		a.restore(t, p.Body.(api.MessageDispatch))
 		c.AddToast(ui.Toast{Title: "Not sent", Description: rej.Reason, Type: "info"})
 	}
+}
+
+// restore puts the message m to t back in the composer as it was made:
+// its words, or its code blocks, and its chips, images with their bytes,
+// after those that stayed; or, sent with no pieces, its text and images.
+func (a *app) restore(t thread, m api.MessageDispatch) {
+	p := a.loadPieces(t, m.Text, m.Draft, m.Images)
+	a.draft, a.code = p.draft, p.code
+	a.attachments = append(a.attachments, p.attachments...)
+}
+
+// thumbOf is the chip's picture of an image's bytes, nil for bytes that
+// don't decode, as a ref's, which has none.
+func thumbOf(data []byte) *ui.Bitmap {
+	pic := decodeImage(data)
+	if pic == nil {
+		return nil
+	}
+	return ui.NewBitmap(pic)
+}
+
+// decodeImage is data decoded, nil for bytes that don't decode or that
+// say more than maxImagePixels, as an engine's may: those aren't held.
+func decodeImage(data []byte) image.Image {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width*cfg.Height > maxImagePixels {
+		return nil
+	}
+	pic, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return pic
+}
+
+// composed is whether the composer holds something to send to t: text,
+// or an image alone.
+func (a *app) composed(t thread) bool {
+	text := a.message(t)
+	if text != "" {
+		return true
+	}
+	why := holds(a.attachments, t, text)
+	for i, at := range a.attachments {
+		if at.img != nil && why[i] == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// composedImages are the images that go with the composer's message to t,
+// in the chips' order, with their bytes.
+func (a *app) composedImages(t thread) []api.Image {
+	return imagesOf(a.attachments, holds(a.attachments, t, a.message(t)))
+}
+
+// imagesOf are the images of atts that go, why says, ready.
+func imagesOf(atts []attachment, why []string) []api.Image {
+	var images []api.Image
+	for i, at := range atts {
+		if at.img != nil && !at.preparing && why[i] == "" {
+			images = append(images, *at.img)
+		}
+	}
+	return images
+}
+
+// composedDraft is the composer's pieces the message to t is made of, for
+// the GUIs that show them (piecesOf).
+func (a *app) composedDraft(t thread) *api.Draft {
+	o := a.outgoing(t, api.SteerActive)
+	return piecesOf(o.words, o.code, a.attachments, holds(a.attachments, t, o.text))
+}
+
+// piecesOf is a message's pieces: its words, or its code blocks, and the
+// chips of atts that go, why says, in order, an image by its hash. It's
+// nil for plain words, the message's text as it is, and for pieces too
+// long for the engine to keep, which leaves the message as its text and
+// images.
+func piecesOf(words string, code []api.DraftPiece, atts []attachment, why []string) *api.Draft {
+	d := &api.Draft{Words: words, Code: code}
+	for i, at := range atts {
+		if why[i] != "" || at.preparing {
+			continue
+		}
+		da := api.DraftAttachment{Name: at.name, Detail: at.detail, Quote: at.quote}
+		switch {
+		case at.img != nil:
+			da.Image = at.img.Hash
+		case at.path != "":
+			da.Path = at.path
+		default:
+			da.Text = at.text
+		}
+		d.Attachments = append(d.Attachments, da)
+	}
+	if len(d.Code) == 0 && len(d.Attachments) == 0 {
+		return nil
+	}
+	if b, err := json.Marshal(d); err != nil || len(b) > api.MaxDraftBytes {
+		return nil
+	}
+	return d
 }
 
 // message is what goes to t's agent: the quotes on the composer, as
@@ -966,8 +1282,8 @@ func (a *app) said(t thread) string {
 	}
 	parts := []string{draft}
 	for _, at := range a.attachments {
-		if at.quote || at.held(t) != "" {
-			continue
+		if at.quote || at.img != nil || at.held(t) != "" { // an image's limits aside: it isn't in the text
+			continue // an image goes as itself, never in the text
 		}
 		switch {
 		case at.path != "":

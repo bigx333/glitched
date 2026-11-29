@@ -292,6 +292,15 @@ type app struct {
 	// quote is the bar of text selected in a reply (quote.go).
 	quote  quoteBar
 	pastes int
+	// prepping is how many attached images are being made ready to go,
+	// or their thumbnails made, at most prepWorkers at once, by prepSlots;
+	// prepSeq names each. waiting are the messages sent that wait for
+	// their images, in order.
+	prepping, prepSeq int
+	prepSlots         chan struct{}
+	waiting           []*outgoingSend
+	// sentThumbs are sent images' pictures, by hash (draftchips.go).
+	sentThumbs map[string]*sentThumb
 	// The composer's autocomplete: the token it's for, whether it was
 	// dismissed, its suggestions and choice, its flyout, and the projects'
 	// files it suggests.
@@ -484,6 +493,9 @@ type app struct {
 	// aboveH is the height of what's over the composer card, the agents
 	// strip, as last measured.
 	aboveH float32
+	// piecesH is the height of the composer's chips and an edit's bar
+	// over its text area, as last laid out.
+	piecesH float32
 	// composerH is the composer's frame, the card with what's over and
 	// under it, which a draft grows over the timeline; composerAt is where
 	// the frame on screen drew it (lookOver).
@@ -519,16 +531,30 @@ type app struct {
 	steers map[api.ID]steer
 	// continues are the threads Continue all continues, in order.
 	continues []continuing
-	// queueEditing is the queued message being edited in its row, and
-	// queueArea the area it's edited in.
+	// queueEditing is the queued message being edited in the composer
+	// (queueedit.go), editSeq counts the edits, and queueSaves are the
+	// edits saved on their way to the engine, oldest first.
 	queueEditing queueEdit
-	queueArea    ui.Handle
+	editSeq      int
+	queueSaves   []queueSave
 	// queueRefocus is the queued message whose Edit takes the focus back
 	// as its edit ends, and queueEditButton that Edit.
 	queueRefocus    api.ID
 	queueEditButton ui.Handle
-	// queueH is the queue's height over the composer, as last laid out.
-	queueH float32
+	// queueH is the height of the queue's card over the composer in this
+	// frame, growing or folding (queueMorph): queueFor's, the thread's
+	// whose queue it is, laid out at queueAtW. queueShown are the rows it
+	// draws, those that went fading among them, queueFade how far in each
+	// is, and queueRowHs their heights as last laid out, queueRowH the
+	// last row's.
+	queueH      float32
+	queueTarget float32
+	queueFor    string
+	queueAtW    float32
+	queueShown  []queueShownRow
+	queueFade   map[api.ID]float32
+	queueRowHs  map[api.ID]float32
+	queueRowH   float32
 	// queueOrder is the queue's messages as last drawn.
 	queueOrder []api.ID
 	// snoozeFor is the thread whose snooze popover is open; popoverOpen

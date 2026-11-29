@@ -142,20 +142,32 @@ func (a *app) localProjects() []*project {
 }
 
 // startQuickThread starts a thread in the chosen project with the query,
-// sends it, and brings the window to it.
+// sends it, and brings the window to it. The query goes with the chips in
+// the composer, which it takes the words of; but while a queued message
+// is edited, alone: what the edit leaves in the composer, as it ends, the
+// edit's pieces or the user's own draft, stays there.
 func (a *app) startQuickThread() {
 	q := &a.quick
 	d := draft{}
 	if ps := a.localProjects(); q.project < len(ps) {
 		d.workspace = ps[q.project].key.workspace
 	}
+	editing := a.queueEditing.on()
 	a.newDraft(d)
 	a.selected = api.ID{}
 	if a.router.Path() != "/" {
 		a.router.Push("/")
 	}
+	var kept composerPieces
+	if editing {
+		kept = a.pieces()
+		a.attachments = nil
+	}
 	a.draft, a.code = q.query, codeBlock{}
 	a.send(a.current())
+	if editing {
+		a.setPieces(kept)
+	}
 	q.query = ""
 	if q.panel != nil {
 		q.panel.Hide()
