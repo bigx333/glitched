@@ -245,7 +245,7 @@ func (a *app) saveQueueEdit() {
 		return
 	}
 	text, images, d, changed := a.message(t), a.composedImages(t), a.composedDraft(t), a.editChanged(t)
-	why := holds(a.attachments, t)
+	why := holds(a.attachments, t, text)
 	var went, kept []attachment
 	for i, at := range a.attachments {
 		if why[i] != "" {

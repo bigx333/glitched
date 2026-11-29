@@ -95,7 +95,7 @@ type request struct {
 }
 
 // The uploader caps a batch at 8 MiB; this leaves room for JSON overhead.
-const maxMessage = 64 << 20
+const maxMessage = api.MaxRequestBytes
 
 var errTooLarge = errors.New("transport: request over the server's 64 MiB limit")
 

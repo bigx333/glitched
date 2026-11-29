@@ -911,7 +911,7 @@ func (a *app) sendDraft(t thread, mode api.DispatchMode) {
 		a.focusPane(0, 0)
 	}
 	a.draft, a.code = "", codeBlock{}
-	why := holds(a.attachments, t)
+	why := holds(a.attachments, t, o.text)
 	var kept []attachment
 	for i, at := range a.attachments {
 		if why[i] != "" {
@@ -950,7 +950,7 @@ func (a *app) outgoing(t thread, mode api.DispatchMode) *outgoingSend {
 			o.code = append(o.code, api.DraftPiece{Code: s.code, Tag: s.tag, Text: s.text})
 		}
 	}
-	why := holds(a.attachments, t)
+	why := holds(a.attachments, t, o.text)
 	for i, at := range a.attachments {
 		if why[i] == "" {
 			o.atts = append(o.atts, at)
@@ -962,7 +962,7 @@ func (a *app) outgoing(t thread, mode api.DispatchMode) *outgoingSend {
 // sendOut sends o, showing its thread when shown, and reports whether it
 // went.
 func (a *app) sendOut(o *outgoingSend, shown bool) bool {
-	why := holds(o.atts, o.t)
+	why := holds(o.atts, o.t, o.text)
 	images := imagesOf(o.atts, why)
 	if !a.sendAs(o.t, o.text, o.about, o.mode, piecesOf(o.words, o.code, o.atts, why), images, shown) {
 		return false
@@ -993,7 +993,7 @@ func (a *app) sendWaiting() {
 			blocked[id] = !id.IsZero()
 			continue
 		}
-		why := holds(o.atts, o.t)
+		why := holds(o.atts, o.t, o.text)
 		var goes []attachment
 		for i, at := range o.atts {
 			// Made ready (prep), an image that can't go, or came out a
@@ -1009,11 +1009,25 @@ func (a *app) sendWaiting() {
 		// shown, as any sent there.
 		cur := a.current()
 		shown := id.IsZero() && a.selected.IsZero() && cur.env == o.t.env && cur.View.Workspace == o.t.View.Workspace
-		if !a.sendOut(o, shown) && o.text != "" && a.draft == "" && !a.code.on && !a.queueEditing.on() {
-			a.draft = o.text
+		if !a.sendOut(o, shown) && a.draft == "" && !a.code.on && !a.queueEditing.on() {
+			a.unsend(o)
 		}
 	}
 	a.waiting = waiting
+}
+
+// unsend puts o, which didn't go, back in the composer as it was sent:
+// its words or code blocks, and its chips before those there now.
+func (a *app) unsend(o *outgoingSend) {
+	a.draft = o.words
+	if len(o.code) > 0 {
+		a.draft = ""
+		a.code.on = true
+		for _, p := range o.code {
+			a.code.segs = append(a.code.segs, a.newSeg(p.Code, p.Tag, p.Text))
+		}
+	}
+	a.attachments = withChips(o.atts, a.attachments)
 }
 
 // fill puts the image ready, made ready for its chip, in it, in the
@@ -1150,20 +1164,35 @@ func (a *app) restore(t thread, m api.MessageDispatch) {
 // thumbOf is the chip's picture of an image's bytes, nil for bytes that
 // don't decode, as a ref's, which has none.
 func thumbOf(data []byte) *ui.Bitmap {
-	pic, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
+	pic := decodeImage(data)
+	if pic == nil {
 		return nil
 	}
 	return ui.NewBitmap(pic)
 }
 
+// decodeImage is data decoded, nil for bytes that don't decode or that
+// say more than maxImagePixels, as an engine's may: those aren't held.
+func decodeImage(data []byte) image.Image {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width*cfg.Height > maxImagePixels {
+		return nil
+	}
+	pic, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return pic
+}
+
 // composed is whether the composer holds something to send to t: text,
 // or an image alone.
 func (a *app) composed(t thread) bool {
-	if a.message(t) != "" {
+	text := a.message(t)
+	if text != "" {
 		return true
 	}
-	why := holds(a.attachments, t)
+	why := holds(a.attachments, t, text)
 	for i, at := range a.attachments {
 		if at.img != nil && why[i] == "" {
 			return true
@@ -1175,7 +1204,7 @@ func (a *app) composed(t thread) bool {
 // composedImages are the images that go with the composer's message to t,
 // in the chips' order, with their bytes.
 func (a *app) composedImages(t thread) []api.Image {
-	return imagesOf(a.attachments, holds(a.attachments, t))
+	return imagesOf(a.attachments, holds(a.attachments, t, a.message(t)))
 }
 
 // imagesOf are the images of atts that go, why says, ready.
@@ -1193,7 +1222,7 @@ func imagesOf(atts []attachment, why []string) []api.Image {
 // the GUIs that show them (piecesOf).
 func (a *app) composedDraft(t thread) *api.Draft {
 	o := a.outgoing(t, api.SteerActive)
-	return piecesOf(o.words, o.code, a.attachments, holds(a.attachments, t))
+	return piecesOf(o.words, o.code, a.attachments, holds(a.attachments, t, o.text))
 }
 
 // piecesOf is a message's pieces: its words, or its code blocks, and the

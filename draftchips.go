@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -435,10 +434,11 @@ func (a *app) compactChip(c *ui.Context, t thread, i int, ch sentChip) ui.Elemen
 
 // pictureOf is the picture of an image's bytes as a sent bubble shows it,
 // scaled down to twice the most it shows at, for a Retina screen, so a
-// big image isn't held at its full size; nil for bytes that don't decode.
+// big image isn't held at its full size; nil for bytes decodeImage
+// doesn't decode.
 func pictureOf(data []byte) *ui.Bitmap {
-	pic, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
+	pic := decodeImage(data)
+	if pic == nil {
 		return nil
 	}
 	w, h := pic.Bounds().Dx(), pic.Bounds().Dy()

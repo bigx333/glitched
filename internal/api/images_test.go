@@ -35,7 +35,7 @@ func TestAMessageWithoutImagesKeepsItsWireForm(t *testing.T) {
 func TestImagesAndADraftRoundTrip(t *testing.T) {
 	png := Image{Hash: strings.Repeat("ab", 32), Type: "image/png", Name: "shot.png", Size: 4, W: 2, H: 1, Data: []byte{1, 2, 3, 4}}
 	draft := &Draft{Words: "look", Code: []DraftPiece{{Code: true, Tag: "go", Text: "x := 1"}},
-		Attachments: []DraftAttachment{{Name: "a.go", Detail: "src", Path: "/p/a.go", On: ID{9}}, {Name: "shot.png", Image: png.Hash}, {Text: "quoted", Quote: true}}}
+		Attachments: []DraftAttachment{{Name: "a.go", Detail: "src", Path: "/p/a.go"}, {Name: "shot.png", Image: png.Hash}, {Text: "quoted", Quote: true}}}
 	none := []Image{}
 	for _, body := range []Intent{
 		MessageDispatch{Text: "look", Mode: AfterActive, Images: []Image{png, png.Ref()}, Draft: draft},
@@ -114,5 +114,26 @@ func TestTheLargestMessageFitsTheTransport(t *testing.T) {
 	t.Logf("the largest message marshals to %d bytes, of %d", len(b), transportMax)
 	if err != nil || len(b) >= transportMax {
 		t.Fatalf("the largest message marshals to %d bytes (%v), want under %d", len(b), err, transportMax)
+	}
+}
+
+// A message's images have their whole room with short text, less with
+// long, and none with text that fills the request; text's room is never
+// less than it marshals to.
+func TestImageRoomLeavesRoomForText(t *testing.T) {
+	if got := ImageRoom("hi"); got != MaxMessageImageBytes {
+		t.Fatalf("room with short text is %d; want %d", got, MaxMessageImageBytes)
+	}
+	if got := ImageRoom(strings.Repeat("a", 30<<20)); got >= MaxMessageImageBytes || got <= 0 {
+		t.Fatalf("room with 30 MB of text is %d; want less than %d, more than none", got, MaxMessageImageBytes)
+	}
+	if got := ImageRoom(strings.Repeat("a", MaxRequestBytes)); got != 0 {
+		t.Fatalf("room with text that fills a request is %d; want 0", got)
+	}
+	for _, s := range []string{"", "plain", "<a href=\"x\">&</a>\n\t\x01", "héllo   世界", "bad \xff\xfe"} {
+		b, _ := json.Marshal(s)
+		if jsonLen(s) < len(b) {
+			t.Errorf("jsonLen(%q) = %d; it marshals to %d", s, jsonLen(s), len(b))
+		}
 	}
 }

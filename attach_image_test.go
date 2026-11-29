@@ -668,19 +668,19 @@ func TestTheImagesAMessageTakesAreTheFirstChips(t *testing.T) {
 	for i := range api.MaxTurnImages + 1 {
 		a.attachments = append(a.attachments, imageAttachment(fmt.Sprintf("%d.png", i), pngOf(t, 4+i, 4, false)))
 	}
-	why := holds(a.attachments, th)
+	why := holds(a.attachments, th, "")
 	if len(a.composedImages(th)) != api.MaxTurnImages || why[api.MaxTurnImages] != "Too many for one message" || why[0] != "" {
 		t.Fatalf("%d images go, the last held %q; want 20, the 21st held", len(a.composedImages(th)), why[api.MaxTurnImages])
 	}
 	a.attachments = a.attachments[1:]
-	if n := len(a.composedImages(th)); n != api.MaxTurnImages || holds(a.attachments, th)[api.MaxTurnImages-1] != "" {
+	if n := len(a.composedImages(th)); n != api.MaxTurnImages || holds(a.attachments, th, "")[api.MaxTurnImages-1] != "" {
 		t.Fatalf("%d images go with one removed; want all 20", n)
 	}
 	big := func(name string) attachment {
 		return attachment{name: name, img: &api.Image{Name: name, Hash: name, Size: 15 << 20}}
 	}
 	a.attachments = []attachment{big("a"), big("b"), big("c")}
-	if why := holds(a.attachments, th); why[0] != "" || why[1] != "" || why[2] != "Too many for one message" {
+	if why := holds(a.attachments, th, ""); why[0] != "" || why[1] != "" || why[2] != "Too many for one message" {
 		t.Fatalf("three images of 15 MB are held %q; want the third", why)
 	}
 }
@@ -702,7 +702,7 @@ func TestTheImageKeptBackGoesNext(t *testing.T) {
 	if s, ok := sentTo(h, ad, 1)[0].(provider.Start); !ok || len(s.Images) != api.MaxTurnImages {
 		t.Fatalf("the agent took %d images; want 20", len(s.Images))
 	}
-	if len(a.attachments) != 1 || holds(a.attachments, a.current())[0] != "" || a.attachments[0].name != "Pasted image 21" {
+	if len(a.attachments) != 1 || holds(a.attachments, a.current(), "")[0] != "" || a.attachments[0].name != "Pasted image 21" {
 		t.Fatalf("kept %+v; want the 21st, to go", a.attachments)
 	}
 }
@@ -831,4 +831,53 @@ func TestRetrySendsTheImages(t *testing.T) {
 func (h *harness) prepared() {
 	h.t.Helper()
 	h.until("the images ready", func() bool { return h.a.prepping == 0 })
+}
+
+// A long message leaves its images less room: its command, text and
+// images both, stays within what the transport takes.
+func TestALongMessageLeavesItsImagesLessRoom(t *testing.T) {
+	keepTakingImages(t, true)
+	th := thread{&client.Env{Name: "laptop", Kind: client.Local, Status: client.Online{}}, &client.Thread{}}
+	big := func(name string) attachment {
+		return attachment{name: name, img: &api.Image{Name: name, Hash: name, Size: 15 << 20}}
+	}
+	list := []attachment{big("a"), big("b")}
+	if why := holds(list, th, "short"); why[0] != "" || why[1] != "" {
+		t.Fatalf("two images of 15 MB with a short message are held %q; want both to go", why)
+	}
+	if why := holds(list, th, strings.Repeat("a", 30<<20)); why[0] != "" || why[1] != tooMany {
+		t.Fatalf("two images of 15 MB with 30 MB of text are held %q; want the second", why)
+	}
+}
+
+// A message waiting for its images that then can't go, as to no engine,
+// comes back to the composer whole: its code blocks
+// and its chips, not its text alone.
+func TestAWaitingSendThatFailsComesBackWhole(t *testing.T) {
+	dir := tempDir(t)
+	engine(t, daemon.Config{Dir: dir}, fake.New(fake.Turn(false)))
+	a := start(t, dir).a
+	shot := imageAttachment("shot.png", pngOf(t, 4, 4, false))
+	code := []api.DraftPiece{{Text: "See"}, {Code: true, Tag: "go", Text: "x := 1"}, {Text: ""}}
+	a.waiting = []*outgoingSend{{t: thread{nil, &client.Thread{}}, mode: api.SteerActive, text: "See\n\n```go\nx := 1\n```", code: code, atts: []attachment{shot}}}
+	a.sendWaiting()
+	if len(a.waiting) != 0 || !a.code.on || len(a.code.segs) != 3 || a.code.segs[1].text != "x := 1" || a.code.segs[1].tag != "go" {
+		t.Fatalf("waiting %d, code %+v; want the code blocks back in the composer", len(a.waiting), a.code)
+	}
+	if len(a.attachments) != 1 || a.attachments[0].name != "shot.png" || a.draft != "" {
+		t.Fatalf("the composer holds %q and %+v; want the image back", a.draft, a.attachments)
+	}
+}
+
+// Bytes that say an image is too big to hold, as an engine's may, show
+// no picture: they aren't decoded.
+func TestAnImageTooBigToHoldIsntDecoded(t *testing.T) {
+	// A GIF's header alone, saying 65535 by 65535.
+	huge := []byte{'G', 'I', 'F', '8', '9', 'a', 0xff, 0xff, 0xff, 0xff, 0, 0, 0}
+	if decodeImage(huge) != nil || pictureOf(huge) != nil || thumbOf(huge) != nil {
+		t.Fatal("a 65535 by 65535 image was decoded; want none")
+	}
+	if pictureOf(pngOf(t, 4, 4, false)) == nil {
+		t.Fatal("a 4 by 4 PNG shows no picture; want one")
+	}
 }

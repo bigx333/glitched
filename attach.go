@@ -113,16 +113,16 @@ const tooMany = "Too many for one message"
 // holds is why each of list's attachments stays when a message in t is
 // sent, as held says, and for an image past what one message takes, in
 // the chips' order, in number or in bytes, tooMany: the engine would
-// refuse the message, and its command could outgrow what the transport
-// takes. One removed or sent leaves room for the next.
-func holds(list []attachment, t thread) []string {
+// refuse the message, and its command, saying text, could outgrow what
+// the transport takes. One removed or sent leaves room for the next.
+func holds(list []attachment, t thread, text string) []string {
 	why := make([]string, len(list))
-	n, size := 0, int64(0)
+	n, size, room := 0, int64(0), api.ImageRoom(text)
 	for i, at := range list {
 		if why[i] = at.held(t); why[i] != "" || at.img == nil {
 			continue
 		}
-		if n+1 > api.MaxTurnImages || size+at.img.Size > api.MaxMessageImageBytes {
+		if n+1 > api.MaxTurnImages || size+at.img.Size > room {
 			why[i] = tooMany
 			continue
 		}
@@ -426,7 +426,7 @@ func dropRing(c *ui.Context) {
 // attachmentChips shows the draft's attachments, each with a button
 // removing it, and why it stays when a message in t is sent.
 func (a *app) attachmentChips(c *ui.Context, list []attachment, t thread, remove func(i int)) {
-	why := holds(list, t)
+	why := holds(list, t, a.message(t))
 	ui.Row(c).Wrap().Gap(6).Children(func() {
 		for i, at := range list {
 			ui.Row(c).Key(fmt.Sprintf("%d/%s", i, at.name)).Gap(7).Padding(4, 6, 4, 4).Radius(9).AlignItems(ui.Center).

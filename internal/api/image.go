@@ -29,12 +29,42 @@ const (
 	// MaxTurnImages is the most images one message, and one turn, takes.
 	MaxTurnImages = 20
 	// MaxMessageImageBytes is the most bytes one message's images have
-	// together: in base64, with room for its text, a command that carries
-	// them stays within the transport's 64 MiB message.
+	// together, less as its text is long (ImageRoom).
 	MaxMessageImageBytes = 40 << 20
 	// MaxDraftBytes is the most a message's draft may marshal to.
 	MaxDraftBytes = 1 << 20
+	// MaxRequestBytes is the most one request to an engine may be, as
+	// the transport takes it.
+	MaxRequestBytes = 64 << 20
 )
+
+// ImageRoom is how many bytes of images a message saying text may carry:
+// MaxMessageImageBytes, or less, so its command, the images in base64 and
+// text as JSON, with its draft and a MiB to spare, is within
+// MaxRequestBytes.
+func ImageRoom(text string) int64 {
+	room := (MaxRequestBytes - MaxDraftBytes - 1<<20 - int64(jsonLen(text))) * 3 / 4
+	return max(0, min(MaxMessageImageBytes, room))
+}
+
+// jsonLen is the most bytes text may marshal to as a JSON string, each
+// byte escaped as encoding/json escapes it at worst.
+func jsonLen(text string) int {
+	n := 2
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '\n' || c == '\r' || c == '\t' || c == '"' || c == '\\':
+			n += 2
+		case c < 0x20 || c == '<' || c == '>' || c == '&':
+			n += 6
+		case c >= 0x80: // a bad byte is \ufffd; U+2028 and U+2029 escaped
+			n += 3
+		default:
+			n++
+		}
+	}
+	return n
+}
 
 // ImageTypes are the types an image may be: what the agents read.
 var ImageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -101,8 +131,8 @@ type DraftPiece struct {
 }
 
 // DraftAttachment is a chip of the composer's: a file by Path on the
-// machine On (zero for the one the message was sent on), pasted Text, a
-// Quote, or an Image, by its hash.
+// machine the message was sent on, pasted Text, a Quote, or an Image, by
+// its hash.
 type DraftAttachment struct {
 	Name   string `json:"name,omitempty"`
 	Detail string `json:"detail,omitempty"`
@@ -110,7 +140,6 @@ type DraftAttachment struct {
 	Text   string `json:"text,omitempty"`
 	Quote  bool   `json:"quote,omitempty"`
 	Image  string `json:"image,omitempty"`
-	On     ID     `json:"on,omitzero"`
 }
 
 // slashWord is a slash command's first word: a slash, then a name with no
